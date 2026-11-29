@@ -506,7 +506,33 @@ public class AdsHttpClientTool {
         if (uri == null || !StringUtils.hasText(landingPage)) {
             return false;
         }
-        return normalizeLandingUrl(uri.toString()).startsWith(normalizeLandingUrl(landingPage.trim()));
+        String responseUrl = normalizeLandingUrl(uri.toString());
+        String expectedLandingUrl = normalizeLandingUrl(landingPage.trim());
+        if (responseUrl.startsWith(expectedLandingUrl)) {
+            return true;
+        }
+        URI responseUri = toUri(responseUrl, "responseUrl");
+        URI expectedUri = toUri(expectedLandingUrl, "landingPageUrl");
+        if (!equalsIgnoreCase(responseUri.getScheme(), expectedUri.getScheme())) {
+            return false;
+        }
+        if (!isEquivalentLandingHost(responseUri.getHost(), expectedUri.getHost())) {
+            return false;
+        }
+        if (normalizePort(responseUri) != normalizePort(expectedUri)) {
+            return false;
+        }
+        String responsePath = normalizePath(responseUri.getRawPath());
+        String expectedPath = normalizePath(expectedUri.getRawPath());
+        if (!responsePath.startsWith(expectedPath)) {
+            return false;
+        }
+        String expectedQuery = expectedUri.getRawQuery();
+        if (!StringUtils.hasText(expectedQuery)) {
+            return true;
+        }
+        String responseQuery = responseUri.getRawQuery();
+        return StringUtils.hasText(responseQuery) && responseQuery.startsWith(expectedQuery);
     }
 
     // 统一 origin 末尾斜杠: https://a.com 与 https://a.com/ 是同一落地页, 裸 startsWith 会误判
@@ -526,6 +552,62 @@ public class AdsHttpClientTool {
             return url + "/";
         }
         return url;
+    }
+
+    private boolean isEquivalentLandingHost(String left, String right) {
+        if (!StringUtils.hasText(left) || !StringUtils.hasText(right)) {
+            return false;
+        }
+        String leftHost = normalizeHost(left);
+        String rightHost = normalizeHost(right);
+        if (leftHost.equals(rightHost)) {
+            return true;
+        }
+        String leftWithoutWww = stripWww(leftHost);
+        String rightWithoutWww = stripWww(rightHost);
+        if (leftWithoutWww.equals(rightWithoutWww)) {
+            return true;
+        }
+        return isLoopbackHost(leftWithoutWww) && isLoopbackHost(rightWithoutWww);
+    }
+
+    private String normalizeHost(String host) {
+        String normalized = host.trim().toLowerCase(Locale.ROOT);
+        return normalized.endsWith(".") ? normalized.substring(0, normalized.length() - 1) : normalized;
+    }
+
+    private String stripWww(String host) {
+        return host.startsWith("www.") ? host.substring(4) : host;
+    }
+
+    private boolean isLoopbackHost(String host) {
+        return "localhost".equals(host) || "127.0.0.1".equals(host) || "::1".equals(host) || "[::1]".equals(host);
+    }
+
+    private int normalizePort(URI uri) {
+        int port = uri.getPort();
+        if (port >= 0) {
+            return port;
+        }
+        String scheme = uri.getScheme();
+        if ("https".equalsIgnoreCase(scheme)) {
+            return 443;
+        }
+        if ("http".equalsIgnoreCase(scheme)) {
+            return 80;
+        }
+        return -1;
+    }
+
+    private String normalizePath(String rawPath) {
+        if (!StringUtils.hasText(rawPath)) {
+            return "/";
+        }
+        return rawPath;
+    }
+
+    private boolean equalsIgnoreCase(String left, String right) {
+        return left == null ? right == null : left.equalsIgnoreCase(right);
     }
 
     private String extractClientRedirectTarget(String responseBody) {

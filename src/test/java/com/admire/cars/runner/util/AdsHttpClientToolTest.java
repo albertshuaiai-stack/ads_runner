@@ -384,6 +384,35 @@ class AdsHttpClientToolTest {
         }
     }
 
+    @Test
+    void applyAffiliateAd_normalSupportsMixedJsAndServerRedirectTrainWithHostCanonicalization() throws Exception {
+        HttpServer server = startBlueaffStyleRedirectTrainServer();
+        try {
+            int port = server.getAddress().getPort();
+            String externalBaseUrl = "http://127.0.0.1:" + port;
+            String finalBaseUrl = "http://localhost:" + port;
+            AdsNormalInfo adsNormalInfo = new AdsNormalInfo();
+            adsNormalInfo.setAffiliteUrl(externalBaseUrl + "/index/index/openurl?track=ca6d16bb0c29d48a&url&subid={subid}&sub2id={subid}");
+            adsNormalInfo.setLandingPageUrl(externalBaseUrl + "/final");
+            adsNormalInfo.setCampainCountry("US");
+            adsNormalInfo.setDynamicProxyInfo(null);
+            adsNormalInfo.setAdsOwner("13800000000");
+            adsNormalInfo.setCampainName("Normal Campaign");
+            adsNormalInfo.setPlatformName("Platform");
+            adsNormalInfo.setStatus("RUNNING");
+            mockCommonDependencies();
+
+            AdsHttpResponseDto response = adsHttpClientTool.applyAffiliateAd(adsNormalInfo);
+
+            assertEquals(StatusConstant.SUCCESS, response.getStatus());
+            assertEquals(
+                    finalBaseUrl + "/final?utm_source=PPkX79%2Fc*b0&utm_medium=Affiliate&utm_content=1635394&utm_campaign=2127609&ranMID=41340&ranEAID=1635394&ranSiteID=PPkX79_c.b0-3Mm97jyQLBsJdH_CaGu.XA",
+                    response.getUrl());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private void mockCommonDependencies() {
         doReturn("Mozilla/5.0").when(userAgentService).getUserAgent();
         doReturn(new OkHttpClient()).when(ipProxyService).buildOkHttpClient(any());
@@ -654,6 +683,72 @@ class AdsHttpClientToolTest {
             }
             exchange.getResponseHeaders().add("Location", "/final?affiliate_id=133734&click_id=5601876235&clickId=5601876235&utm_source=pepperjam&utm_medium=affiliate&utm_campaign=133734");
             exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/final", exchange -> {
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private HttpServer startBlueaffStyleRedirectTrainServer() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/index/index/openurl", exchange -> {
+            String host = exchange.getRequestHeaders().getFirst("Host");
+            String body = "<html><head><script>window.location.href='http://" + host
+                    + "/blueaff/527BR4C/JR5FNKC2?sub1=YEAH598b982284cd80cf&url=';</script></head><body>redirecting</body></html>";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.createContext("/blueaff/527BR4C/JR5FNKC2", exchange -> {
+            int port = server.getAddress().getPort();
+            exchange.getResponseHeaders().add("Location",
+                    "http://127.0.0.1:" + port + "/linkbux/track?pid=LB00014529&mid=29214&url=http%3A%2F%2F127.0.0.1%3A"
+                            + port + "%2Fmaccosmetics&uid=bf01784fbf964fe1b5af2b1a46bb03f2");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/linkbux/track", exchange -> {
+            int port = server.getAddress().getPort();
+            String body = "<html><head><script>window.location.href='http://127.0.0.1:" + port
+                    + "/track/flexlinkspro/g.ashx?foid=1.41340&trid=1241899.201336&foc=17&fot=9999&fos=1&url=http%3A%2F%2F127.0.0.1%3A"
+                    + port + "%2Fmaccosmetics&fobs=lb_14jq4qg';</script></head><body>redirecting</body></html>";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.createContext("/track/flexlinkspro/g.ashx", exchange -> {
+            int port = server.getAddress().getPort();
+            exchange.getResponseHeaders().add("Location",
+                    "http://127.0.0.1:" + port
+                            + "/click/linksynergy/deeplink?id=PPkX79/c*b0&mid=41340&u1=1.41340.0FOF58498154514894474&subid=1241899&murl=http%3a%2f%2f127.0.0.1%3A"
+                            + port + "%2Fmaccosmetics");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/click/linksynergy/deeplink", exchange -> {
+            int port = server.getAddress().getPort();
+            exchange.getResponseHeaders().add("Location",
+                    "http://127.0.0.1:" + port
+                            + "/maccosmetics?utm_source=PPkX79%2Fc*b0&utm_medium=Affiliate&utm_content=1635394&utm_campaign=2127609&ranMID=41340&ranEAID=1635394&ranSiteID=PPkX79_c.b0-3Mm97jyQLBsJdH_CaGu.XA");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/maccosmetics", exchange -> {
+            int port = server.getAddress().getPort();
+            exchange.getResponseHeaders().add("Location",
+                    "http://localhost:" + port
+                            + "/final?utm_source=PPkX79%2Fc*b0&utm_medium=Affiliate&utm_content=1635394&utm_campaign=2127609&ranMID=41340&ranEAID=1635394&ranSiteID=PPkX79_c.b0-3Mm97jyQLBsJdH_CaGu.XA");
+            exchange.sendResponseHeaders(301, -1);
             exchange.close();
         });
         server.createContext("/final", exchange -> {
