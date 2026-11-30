@@ -21,6 +21,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
@@ -384,6 +385,49 @@ class AdsHttpClientToolTest {
         }
     }
 
+    @Test
+    void toUri_sanitizesIllegalQueryCharsWhenAuthorityIsFollowedByQuery() {
+        URI uri = ReflectionTestUtils.invokeMethod(adsHttpClientTool, "toUri",
+                "https://www.lanebryant.com?camp=AFF|RTN|10&ranEAID=PPkX79%2Fc", "redirectTarget");
+
+        assertEquals("https://www.lanebryant.com?camp=AFF%7CRTN%7C10&ranEAID=PPkX79%2Fc", uri.toString());
+    }
+
+    @Test
+    void applyAffiliateAd_normalAcceptsLandingPageReturningRedirect() throws Exception {
+        HttpServer server = startLandingRedirectServer();
+        try {
+            String baseUrl = "http://localhost:" + server.getAddress().getPort();
+            AdsNormalInfo adsNormalInfo = buildNormalInfo(baseUrl);
+            mockCommonDependencies();
+
+            AdsHttpResponseDto response = adsHttpClientTool.applyAffiliateAd(adsNormalInfo);
+
+            assertEquals(StatusConstant.SUCCESS, response.getStatus());
+            assertEquals(baseUrl + "/final?aff=tracked", response.getUrl());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void applyAffiliateAd_matrixAcceptsLandingPageReturningRedirect() throws Exception {
+        HttpServer server = startLandingRedirectServer();
+        try {
+            String baseUrl = "http://localhost:" + server.getAddress().getPort();
+            AdsMatrixInfo matrixInfo = buildMatrixInfo(baseUrl);
+            AdsMatrixAffiliateInfo affiliateInfo = buildMatrixAffiliateInfo(baseUrl);
+            mockCommonDependencies();
+
+            AdsHttpResponseDto response = adsHttpClientTool.applyAffiliateAd(matrixInfo, affiliateInfo);
+
+            assertEquals(StatusConstant.SUCCESS, response.getStatus());
+            assertEquals(baseUrl + "/final?aff=tracked", response.getUrl());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private void mockCommonDependencies() {
         doReturn("Mozilla/5.0").when(userAgentService).getUserAgent();
         doReturn(new OkHttpClient()).when(ipProxyService).buildOkHttpClient(any());
@@ -517,6 +561,30 @@ class AdsHttpClientToolTest {
             exchange.close();
         });
         server.createContext("/final", exchange -> {
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private HttpServer startLandingRedirectServer() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/index/index/openurl", exchange -> {
+            String host = exchange.getRequestHeaders().getFirst("Host");
+            exchange.getResponseHeaders().add("Location", "http://" + host + "/final?aff=tracked");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/final", exchange -> {
+            String host = exchange.getRequestHeaders().getFirst("Host");
+            exchange.getResponseHeaders().add("Location", "http://" + host + "/cookie-sync");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/cookie-sync", exchange -> {
             byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);

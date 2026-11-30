@@ -210,6 +210,14 @@ public class AdsHttpClientTool {
                             }
                             adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.FAILED, statusCode, responseUri.toString(), "Response body does not contain a redirect target");
                             break;
+                        } else if (isRedirectedLandingPage(statusCode, responseUri, adsHttpRequestDto.getLandingPageUrl())) {
+                            log.warn("Apply Normal Affiliate Ads. landing page reached with redirect, accepted url={} status={}", responseUri, statusCode);
+                            adsTaskLog.setPageType("normal");
+                            adsTaskLog.setRedirectType("none");
+                            adsTaskLog.setErrMsg("landing page returned " + statusCode + ", accepted by url match");
+                            adsTaskLog.setSuccess(true);
+                            adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, responseUri.toString(), "");
+                            break;
                         } else if (statusCode >= 300 && statusCode < 400) {
                             String responseBody = response.body() != null ? response.body().string() : "";
                             String location = resolveServerRedirectTarget(responseBody, response.header("Location"), response.header("Refresh"), currentUri);
@@ -370,6 +378,12 @@ public class AdsHttpClientTool {
                             }
                             adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.FAILED, statusCode, responseUri.toString(), "Response body does not contain a redirect target");
                             break;
+                        } else if (isRedirectedLandingPage(statusCode, responseUri, adsHttpRequestDto.getLandingPageUrl())) {
+                            log.warn("Apply Matrix Affiliate Ads. landing page reached with redirect, accepted url={} status={}", responseUri, statusCode);
+                            adsTaskLog.setErrMsg("landing page returned " + statusCode + ", accepted by url match");
+                            adsTaskLog.setSuccess(true);
+                            adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, responseUri.toString(), "");
+                            break;
                         } else if (statusCode >= 300 && statusCode < 400) {
                             String responseBody = response.body() != null ? response.body().string() : "";
                             String location = resolveServerRedirectTarget(
@@ -500,6 +514,11 @@ public class AdsHttpClientTool {
     // reached the expected landing page but the merchant blocked the bot; the final url is all we need
     private boolean isBlockedLandingPage(int statusCode, URI responseUri, String landingPageUrl) {
         return statusCode == 403 && isLandingPage(responseUri, landingPageUrl);
+    }
+
+    // 已到落地页但商家继续 302 做 cookie 同步: 带点击参数的最终 URL 已拿到, 视为成功 / landing reached but merchant keeps 302-ing for cookie sync; the tracked url is already final
+    private boolean isRedirectedLandingPage(int statusCode, URI responseUri, String landingPageUrl) {
+        return statusCode >= 300 && statusCode < 400 && isLandingPage(responseUri, landingPageUrl);
     }
 
     private boolean isLandingPage(final URI uri, final String landingPage) {
@@ -1036,11 +1055,15 @@ public class AdsHttpClientTool {
             return 0;
         }
         int authorityStart = schemeIndex + 3;
-        int authorityEnd = value.indexOf('/', authorityStart);
-        if (authorityEnd >= 0) {
-            return authorityEnd;
+        // authority 后可能直接跟 ? 或 #, 这时 query/fragment 也要参与清洗 / query or fragment may follow authority directly
+        int authorityEnd = value.length();
+        for (char delimiter : new char[]{'/', '?', '#'}) {
+            int index = value.indexOf(delimiter, authorityStart);
+            if (index >= 0 && index < authorityEnd) {
+                authorityEnd = index;
+            }
         }
-        return value.length();
+        return authorityEnd;
     }
 
     private boolean hasValidPercentEncoding(String value, int index) {
