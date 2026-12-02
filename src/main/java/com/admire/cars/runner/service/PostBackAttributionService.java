@@ -54,6 +54,8 @@ public class PostBackAttributionService {
     public static final String UNMATCHED = "UNMATCHED";
     // 联盟佣金按 USD 计 / affiliate commission is in USD
     private static final String USD = "USD";
+    // 按周统计覆盖的周数(每周 7 天, 以今天为终点) / number of 7-day windows in the weekly stats
+    static final int WEEKLY_WEEKS = 8;
 
     private static final Pattern UUID_PATTERN = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
@@ -370,9 +372,13 @@ public class PostBackAttributionService {
         result.put("byPlatform", byPlatform);
         result.put("platforms", new ArrayList<>(platformNames));
 
-        // 按天按 offer 明细: 投放了哪些 offer, 每个 offer 的点击/消耗/cashback, 最近 7 天
-        // Per-day per-offer rows: which offers ran with clicks/cost/cashback each day, last 7 days
-        result.put("daily", buildDailyRows(adsOwner, tasks, 7));
+        // 按天按 offer 明细: 投放了哪些 offer, 每个 offer 的点击/消耗/cashback, 最近 7 天;
+        // 按周: 以今天为终点每 7 天一段, 最近 WEEKLY_WEEKS 段, 每段每个 offer 一行
+        // Per-day per-offer rows for the last 7 days; weekly rows roll them up into 7-day windows ending today
+        LocalDate today = LocalDate.now();
+        List<Map<String, Object>> recentRows = buildDailyRows(adsOwner, tasks, today.minusDays(WEEKLY_WEEKS * 7L - 1));
+        result.put("daily", dailySince(recentRows, today.minusDays(6)));
+        result.put("weekly", buildWeeklyRows(recentRows, today, WEEKLY_WEEKS));
 
         // 归因链路自检, 直接定位卡在哪一环 / attribution health check
         Map<String, Object> health = new LinkedHashMap<>();
@@ -388,8 +394,7 @@ public class PostBackAttributionService {
     // 按天按 offer 明细: 广告数据来自脚本日快照, 订单按归一化日期+任务分组, 合并成每天每个 offer 一行
     // Per-day per-offer rows: ad metrics from script snapshots, orders grouped by normalized date and task
     // 未归因订单单独一行, 不混进任何 offer / unmatched orders stay in their own row
-    private Map<String, Object> buildDailyRows(String adsOwner, List<AdsNormalInfo> tasks, int days) {
-        LocalDate dailyFrom = LocalDate.now().minusDays(days - 1L);
+    private List<Map<String, Object>> buildDailyRows(String adsOwner, List<AdsNormalInfo> tasks, LocalDate dailyFrom) {
         // 任务索引: campaignName -> task, id -> task / campaign and id indexed tasks
         Map<String, AdsNormalInfo> taskByCampaign = new HashMap<>();
         Map<Long, AdsNormalInfo> taskById = new HashMap<>();
@@ -449,9 +454,7 @@ public class PostBackAttributionService {
         allDays.addAll(adByDay.keySet());
         allDays.addAll(ordersByDay.keySet());
         List<Map<String, Object>> rows = new ArrayList<>();
-        List<String> dayList = new ArrayList<>();
         for (LocalDate day : allDays) {
-            dayList.add(day.toString());
             // 行键: t<taskId> 归到任务, c<campaignName> 只有广告数据, u 未归因订单
             // row keys: t<id> matched to a task, c<campaign> ad-only, u unmatched orders
             Map<String, Map<String, Object>> rowsOfDay = new LinkedHashMap<>();
@@ -463,6 +466,7 @@ public class PostBackAttributionService {
                 row.put("campaignName", entry.getKey());
                 if (task != null) {
                     row.put("normalAdsId", task.getId());
+                    row.put("taskStatus", task.getStatus());
                 }
                 row.put("impressions", entry.getValue()[0]);
                 row.put("adClicks", entry.getValue()[1]);
@@ -484,6 +488,9 @@ public class PostBackAttributionService {
                             : (taskId >= 0 ? "(removed task #" + taskId + ")" : "(unmatched orders)"));
                     if (task != null) {
                         fresh.put("normalAdsId", task.getId());
+                        fresh.put("taskStatus", task.getStatus());
+                    } else if (taskId >= 0) {
+                        fresh.put("taskStatus", "DELETED");
                     }
                     fresh.put("impressions", 0L);
                     fresh.put("adClicks", 0L);
@@ -513,8 +520,92 @@ public class PostBackAttributionService {
             log.warn("daily orders skipped for unparseable order_time, owner={}, count={}, sample={}",
                     adsOwner, skippedOrders, skippedOrderTimeSample);
         }
+        return rows;
+    }
+
+    // 按天视图: 只保留 from 之后的天 / daily view keeps the days since from
+    static Map<String, Object> dailySince(List<Map<String, Object>> dailyRows, LocalDate from) {
+        String fromKey = from.toString();
+        TreeSet<String> days = new TreeSet<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : dailyRows) {
+            String date = (String) row.get("date");
+            if (date.compareTo(fromKey) >= 0) {
+                days.add(date);
+                rows.add(row);
+            }
+        }
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("days", dayList);
+        result.put("days", new ArrayList<>(days));
+        result.put("rows", rows);
+        return result;
+    }
+
+    // 按周视图: 以 today 为终点每 7 天一段(第 0 段 = today-6..today), 同一段内同一 offer 合并一行
+    // Weekly view: 7-day windows ending today (window 0 = today-6..today), one row per offer per window
+    static Map<String, Object> buildWeeklyRows(List<Map<String, Object>> dailyRows, LocalDate today, int weeks) {
+        // 段序号 -> 行键 -> 行 / window index -> row key -> row
+        Map<Integer, Map<String, Map<String, Object>>> byWeek = new TreeMap<>(java.util.Comparator.reverseOrder());
+        for (Map<String, Object> daily : dailyRows) {
+            LocalDate day = LocalDate.parse((String) daily.get("date"));
+            long offset = java.time.temporal.ChronoUnit.DAYS.between(day, today);
+            if (offset < 0 || offset >= weeks * 7L) {
+                continue;
+            }
+            int index = (int) (offset / 7);
+            LocalDate weekTo = today.minusDays(index * 7L);
+            LocalDate weekFrom = weekTo.minusDays(6);
+            Object taskId = daily.get("normalAdsId");
+            String key = taskId != null ? "t" + taskId : "c" + daily.get("campaignName");
+            Map<String, Object> row = byWeek.computeIfAbsent(index, k -> new LinkedHashMap<>())
+                    .computeIfAbsent(key, k -> {
+                        Map<String, Object> fresh = new LinkedHashMap<>();
+                        fresh.put("weekFrom", weekFrom.toString());
+                        fresh.put("weekTo", weekTo.toString());
+                        fresh.put("campaignName", daily.get("campaignName"));
+                        if (taskId != null) {
+                            fresh.put("normalAdsId", taskId);
+                        }
+                        if (daily.get("taskStatus") != null) {
+                            fresh.put("taskStatus", daily.get("taskStatus"));
+                        }
+                        fresh.put("activeDays", 0L);
+                        fresh.put("impressions", 0L);
+                        fresh.put("adClicks", 0L);
+                        fresh.put("adCostUsd", BigDecimal.ZERO);
+                        fresh.put("orderCount", 0L);
+                        fresh.put("orderAmount", BigDecimal.ZERO);
+                        fresh.put("commission", BigDecimal.ZERO);
+                        return fresh;
+                    });
+            if (toLong(daily.get("adClicks")) > 0 || ((BigDecimal) daily.get("adCostUsd")).signum() > 0) {
+                row.put("activeDays", toLong(row.get("activeDays")) + 1);
+            }
+            row.put("impressions", toLong(row.get("impressions")) + toLong(daily.get("impressions")));
+            row.put("adClicks", toLong(row.get("adClicks")) + toLong(daily.get("adClicks")));
+            row.put("adCostUsd", ((BigDecimal) row.get("adCostUsd")).add((BigDecimal) daily.get("adCostUsd")));
+            row.put("orderCount", toLong(row.get("orderCount")) + toLong(daily.get("orderCount")));
+            row.put("orderAmount", ((BigDecimal) row.get("orderAmount")).add((BigDecimal) daily.get("orderAmount")));
+            row.put("commission", ((BigDecimal) row.get("commission")).add((BigDecimal) daily.get("commission")));
+        }
+        List<Map<String, Object>> weekList = new ArrayList<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Map<String, Object>> rowsOfWeek : byWeek.values()) {
+            Map<String, Object> first = rowsOfWeek.values().iterator().next();
+            Map<String, Object> week = new LinkedHashMap<>();
+            week.put("weekFrom", first.get("weekFrom"));
+            week.put("weekTo", first.get("weekTo"));
+            weekList.add(week);
+            for (Map<String, Object> row : rowsOfWeek.values()) {
+                BigDecimal adCostUsd = (BigDecimal) row.get("adCostUsd");
+                BigDecimal commission = (BigDecimal) row.get("commission");
+                row.put("profitUsd", commission.subtract(adCostUsd));
+                row.put("roas", ratio(commission, adCostUsd));
+                rows.add(row);
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("weeks", weekList);
         result.put("rows", rows);
         return result;
     }
@@ -831,7 +922,7 @@ public class PostBackAttributionService {
         return owner;
     }
 
-    private long toLong(Object value) {
+    private static long toLong(Object value) {
         return value == null ? 0L : ((Number) value).longValue();
     }
 
@@ -956,7 +1047,7 @@ public class PostBackAttributionService {
                 .orElse(null);
     }
 
-    private BigDecimal ratio(BigDecimal numerator, BigDecimal denominator) {
+    private static BigDecimal ratio(BigDecimal numerator, BigDecimal denominator) {
         if (numerator == null || denominator == null || denominator.signum() <= 0) {
             return null;
         }

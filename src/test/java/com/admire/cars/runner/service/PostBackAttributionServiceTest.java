@@ -266,4 +266,72 @@ class PostBackAttributionServiceTest {
         assertEquals(0, new BigDecimal("10").compareTo((BigDecimal) stats.get("adCostUsd")));
         assertEquals(0, BigDecimal.ZERO.compareTo((BigDecimal) stats.get("deletedTaskAdCostUsd")));
     }
+
+    private static Map<String, Object> dailyRow(String date, String campaign, Long taskId,
+                                                long clicks, String cost, long orders, String commission) {
+        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("date", date);
+        row.put("campaignName", campaign);
+        if (taskId != null) {
+            row.put("normalAdsId", taskId);
+            row.put("taskStatus", "PAUSED");
+        }
+        row.put("impressions", clicks * 10);
+        row.put("adClicks", clicks);
+        row.put("adCostUsd", new BigDecimal(cost));
+        row.put("orderCount", orders);
+        row.put("orderAmount", BigDecimal.ZERO);
+        row.put("commission", new BigDecimal(commission));
+        return row;
+    }
+
+    // 以今天为终点每 7 天一段, 同段同 offer 合并, 超出范围的天丢弃
+    // 7-day windows end today, same offer merges within a window, days outside the range are dropped
+    @Test
+    @SuppressWarnings("unchecked")
+    void buildWeeklyRows_groupsSevenDayWindowsEndingToday() {
+        java.time.LocalDate today = java.time.LocalDate.of(2026, 12, 2);
+        List<Map<String, Object>> daily = List.of(
+                dailyRow("2026-12-02", "momcozy", 11L, 5, "2.00", 1, "3.00"),
+                dailyRow("2026-11-26", "momcozy", 11L, 3, "1.00", 0, "0"),
+                dailyRow("2026-11-26", "(unmatched orders)", null, 0, "0", 2, "1.50"),
+                dailyRow("2026-11-25", "momcozy", 11L, 4, "4.00", 1, "1.00"),
+                dailyRow("2026-11-10", "momcozy", 11L, 9, "9.00", 0, "0"));
+
+        Map<String, Object> weekly = PostBackAttributionService.buildWeeklyRows(daily, today, 2);
+
+        List<Map<String, Object>> weeks = (List<Map<String, Object>>) weekly.get("weeks");
+        assertEquals(2, weeks.size());
+        assertEquals("2026-11-19", weeks.get(0).get("weekFrom"));
+        assertEquals("2026-11-25", weeks.get(0).get("weekTo"));
+        assertEquals("2026-11-26", weeks.get(1).get("weekFrom"));
+        assertEquals("2026-12-02", weeks.get(1).get("weekTo"));
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) weekly.get("rows");
+        assertEquals(3, rows.size());
+        Map<String, Object> current = rows.stream()
+                .filter(r -> "2026-11-26".equals(r.get("weekFrom")) && Long.valueOf(11L).equals(r.get("normalAdsId")))
+                .findFirst().orElseThrow();
+        assertEquals(8L, current.get("adClicks"));
+        assertEquals(2L, current.get("activeDays"));
+        assertEquals("PAUSED", current.get("taskStatus"));
+        assertEquals(0, new BigDecimal("3.00").compareTo((BigDecimal) current.get("adCostUsd")));
+        assertEquals(0, new BigDecimal("0.00").compareTo((BigDecimal) current.get("profitUsd")));
+        assertEquals(0, BigDecimal.ONE.compareTo((BigDecimal) current.get("roas")));
+        assertEquals(1, rows.stream().filter(r -> "(unmatched orders)".equals(r.get("campaignName"))).count());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dailySince_keepsOnlyRecentDays() {
+        List<Map<String, Object>> daily = List.of(
+                dailyRow("2026-11-20", "momcozy", 11L, 1, "1", 0, "0"),
+                dailyRow("2026-11-27", "momcozy", 11L, 1, "1", 0, "0"),
+                dailyRow("2026-12-02", "momcozy", 11L, 1, "1", 0, "0"));
+
+        Map<String, Object> result = PostBackAttributionService.dailySince(daily, java.time.LocalDate.of(2026, 11, 26));
+
+        assertEquals(List.of("2026-11-27", "2026-12-02"), result.get("days"));
+        assertEquals(2, ((List<Map<String, Object>>) result.get("rows")).size());
+    }
 }
