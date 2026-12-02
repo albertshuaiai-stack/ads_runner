@@ -107,6 +107,28 @@ class LandingImportServiceTest {
     }
 
     @Test
+    void importsLinks_splitsAffiliateUrlWithPipeInQuery() {
+        platformExists();
+        when(toolEmailRepository.findByUserName("codekawoth")).thenReturn(Optional.of(email("codekawoth")));
+        when(gmailPlatformLinkRepository.findByAdsOwnerAndUserNameIgnoreCaseAndPlatformNameIgnoreCase(
+                "18565545084", "codekawoth", "topcashback")).thenReturn(List.of());
+        when(gmailPlatformLinkService.ensureRule("18565545084", "codekawoth", "topcashback"))
+                .thenReturn(rule(GmailPlatformLink.STATUS_RUNNING));
+        String pipeUrl = "https://www.vineyardvines.com/?irclickid=abc&cid=affiliate|impact&PUBID=10579";
+        when(shiftLinkRepository.findByAdsOwnerAndFullUrl("18565545084", pipeUrl)).thenReturn(List.of());
+
+        LandingImportService.ImportResult result = service.importEntries(1L, "Normal", null, List.of(
+                new LandingImportService.Entry("codekawoth", "topcashback", "Vineyard Vines", List.of(pipeUrl))));
+
+        assertEquals(1, result.imported());
+        ArgumentCaptor<ShiftLink> captor = ArgumentCaptor.forClass(ShiftLink.class);
+        verify(shiftLinkService, times(1)).createShiftLink(captor.capture(), eq(1L));
+        ShiftLink saved = captor.getValue();
+        assertEquals("https://www.vineyardvines.com/", saved.getLandingPageUrl());
+        assertEquals("?irclickid=abc&cid=affiliate|impact&PUBID=10579", saved.getUrlSuffix());
+    }
+
+    @Test
     void skipsDisabledRule() {
         platformExists();
         when(toolEmailRepository.findByUserName("codekawoth")).thenReturn(Optional.of(email("codekawoth")));

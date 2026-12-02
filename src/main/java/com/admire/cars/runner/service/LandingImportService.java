@@ -14,7 +14,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -183,17 +182,22 @@ public class LandingImportService {
         link.setAdsType(adsType);
         link.setDisplayNumber(displayNumber);
         link.setFullUrl(fullUrl);
-        // 与前端 parseAdsUrl 一致: 落地页 = origin + path, 后缀 = query + hash / same split as the front's parseAdsUrl
-        try {
-            URI uri = new URI(fullUrl);
-            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
-            link.setLandingPageUrl(uri.getScheme() + "://" + uri.getRawAuthority() + path);
-            String suffix = (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery())
-                    + (uri.getRawFragment() == null ? "" : "#" + uri.getRawFragment());
-            link.setUrlSuffix(suffix.isEmpty() ? null : suffix);
-        } catch (Exception e) {
-            link.setLandingPageUrl(fullUrl);
+        // 与前端 parseAdsUrl 一致: 落地页 = origin + path, 后缀 = query + hash / same split as the front's parseAdsUrl.
+        // 不能用 java.net.URI: 联盟链接查询串里的 | 等字符会让 URI 构造失败, 导致整条 URL 被当成落地页.
+        // Do not use java.net.URI: affiliate query strings can contain | which makes URI parsing fail and
+        // leaves the whole tracking URL stored as the landing page.
+        int fragmentIndex = fullUrl.indexOf('#');
+        int queryIndex = fullUrl.indexOf('?');
+        int splitIndex = fullUrl.length();
+        if (queryIndex >= 0) {
+            splitIndex = Math.min(splitIndex, queryIndex);
         }
+        if (fragmentIndex >= 0) {
+            splitIndex = Math.min(splitIndex, fragmentIndex);
+        }
+        link.setLandingPageUrl(fullUrl.substring(0, splitIndex));
+        String suffix = fullUrl.substring(splitIndex);
+        link.setUrlSuffix(suffix.isEmpty() ? null : suffix);
         return link;
     }
 
