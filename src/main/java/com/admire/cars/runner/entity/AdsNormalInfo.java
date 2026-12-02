@@ -37,7 +37,7 @@ public class AdsNormalInfo {
     @Column(name = "PLATFORM_NAME", nullable = false, length = 32)
     private String platformName;
 
-    @Column(name = "AFFILITE_URL", length = 128)
+    @Column(name = "AFFILITE_URL", length = 2056)
     private String affiliteUrl;
 
     @Column(name = "LANDING_PAGE_URL", length = 128)

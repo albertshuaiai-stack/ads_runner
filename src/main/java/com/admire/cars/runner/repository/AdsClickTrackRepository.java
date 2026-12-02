@@ -3,6 +3,7 @@ package com.admire.cars.runner.repository;
 import com.admire.cars.runner.entity.AdsClickTrack;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -11,7 +12,7 @@ import java.util.List;
 import java.util.Optional;
 
 @Repository
-public interface AdsClickTrackRepository extends JpaRepository<AdsClickTrack, Long> {
+public interface AdsClickTrackRepository extends JpaRepository<AdsClickTrack, Long>, JpaSpecificationExecutor<AdsClickTrack> {
 
     Optional<AdsClickTrack> findByClickId(String clickId);
 
@@ -50,4 +51,35 @@ public interface AdsClickTrackRepository extends JpaRepository<AdsClickTrack, Lo
             where (:adsOwner is null or c.adsOwner = :adsOwner)
             """)
     long countByOwner(@Param("adsOwner") String adsOwner);
+
+    @Query("""
+            select count(c) from AdsClickTrack c, ShiftLink s
+            where s.id = c.shiftLinkId and s.clickBase is not null
+              and (:adsOwner is null or c.adsOwner = :adsOwner)
+            """)
+    long countReached(@Param("adsOwner") String adsOwner);
+
+    @Query("""
+            select distinct c.adsOwner from AdsClickTrack c
+            where (:adsOwner is null or c.adsOwner = :adsOwner)
+              and c.adsOwner is not null
+            order by c.adsOwner asc
+            """)
+    List<String> distinctOwners(@Param("adsOwner") String adsOwner);
+
+    @Query("""
+            select distinct c.platformName from AdsClickTrack c
+            where (:adsOwner is null or c.adsOwner = :adsOwner)
+              and c.platformName is not null
+            order by c.platformName asc
+            """)
+    List<String> distinctPlatforms(@Param("adsOwner") String adsOwner);
+
+    @Query("""
+            select distinct c.campainName from AdsClickTrack c
+            where (:adsOwner is null or c.adsOwner = :adsOwner)
+              and c.campainName is not null
+            order by c.campainName asc
+            """)
+    List<String> distinctBrands(@Param("adsOwner") String adsOwner);
 }

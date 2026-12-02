@@ -26,6 +26,8 @@ import java.util.regex.Pattern;
 @Transactional
 public class AdsNormalInfoService {
 
+    static final int AFFILITE_URL_MAX_LENGTH = 2056;
+
     // 大小写不敏感匹配 subid= / sub_id= 两种写法, 统一成 subid={subid}; 不误伤 sub2id= / match both spellings, keep sub2id= untouched
     private static final Pattern SUBID_PARAM_PATTERN =
             Pattern.compile("[?&](?:subid|sub_id)=([^&]*)", Pattern.CASE_INSENSITIVE);
@@ -178,8 +180,8 @@ public class AdsNormalInfoService {
         if (adsNormalInfo.getPlatformName().length() > 32) {
             throw new IllegalArgumentException("platformName must be at most 32 characters");
         }
-        if (adsNormalInfo.getAffiliteUrl() != null && adsNormalInfo.getAffiliteUrl().length() > 128) {
-            throw new IllegalArgumentException("affiliteUrl must be at most 128 characters");
+        if (adsNormalInfo.getAffiliteUrl() != null && adsNormalInfo.getAffiliteUrl().length() > AFFILITE_URL_MAX_LENGTH) {
+            throw new IllegalArgumentException("affiliteUrl must be at most " + AFFILITE_URL_MAX_LENGTH + " characters");
         }
         if (adsNormalInfo.getLandingPageUrl() != null && adsNormalInfo.getLandingPageUrl().length() > 128) {
             throw new IllegalArgumentException("landingPageUrl must be at most 128 characters");
@@ -214,7 +216,7 @@ public class AdsNormalInfoService {
         String normalized;
         if (spans.isEmpty()) {
             String appended = url + (url.contains("?") ? "&" : "?") + "subid={subid}";
-            normalized = appended.length() <= 128 ? appended : url;
+            normalized = appended.length() <= AFFILITE_URL_MAX_LENGTH ? appended : url;
         } else {
             StringBuilder rebuilt = new StringBuilder(url);
             // 从后往前删多余的 subid= 参数, 再把第一处统一成小写 subid={subid} / drop duplicates, then normalize the first to lowercase subid={subid}
@@ -224,7 +226,7 @@ public class AdsNormalInfoService {
             String normalizedToken = url.charAt(spans.get(0)[0]) + "subid={subid}";
             rebuilt.replace(spans.get(0)[0], spans.get(0)[1], normalizedToken);
             String result = rebuilt.toString();
-            normalized = result.length() <= 128 ? result : url;
+            normalized = result.length() <= AFFILITE_URL_MAX_LENGTH ? result : url;
         }
         return ensureSub2IdPlaceholder(normalized);
     }
@@ -247,7 +249,7 @@ public class AdsNormalInfoService {
         }
         if (spans.isEmpty()) {
             String appended = url + (url.contains("?") ? "&" : "?") + "sub2id={subid}";
-            return appended.length() <= 128 ? appended : url;
+            return appended.length() <= AFFILITE_URL_MAX_LENGTH ? appended : url;
         }
         StringBuilder rebuilt = new StringBuilder(url);
         // 从后往前删多余的 sub2id= 参数 / drop duplicates from the tail
@@ -263,7 +265,7 @@ public class AdsNormalInfoService {
             rebuilt.replace(spans.get(0)[0], spans.get(0)[1], normalizedToken);
         }
         String normalized = rebuilt.toString();
-        return normalized.length() <= 128 ? normalized : url;
+        return normalized.length() <= AFFILITE_URL_MAX_LENGTH ? normalized : url;
     }
 
     private String normalizeStatus(String status) {

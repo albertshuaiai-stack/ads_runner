@@ -20,10 +20,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -523,22 +526,29 @@ public class PostBackAttributionService {
     // Click tab: owner/platform/brand plus hit count and attributed orders for each click id
     @Transactional(readOnly = true)
     public Map<String, Object> clickSummary(String adsOwnerParam, Long currentUserId, int limit) {
+        return clickSummary(adsOwnerParam, null, null, null, null, currentUserId, 0, limit);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> clickSummary(
+            String adsOwnerParam,
+            String owner,
+            String platformName,
+            String campainName,
+            String clickFilter,
+            Long currentUserId,
+            int page,
+            int size) {
         String adsOwner = resolveAdsOwner(adsOwnerParam, currentUserId);
-        PageRequest page = PageRequest.of(0, Math.min(Math.max(limit, 1), 2000));
-        // 已启用的链 + 最新生成的链, 去重后按 id 倒序; 最新的链里多数是被跳过、从未启用的链, 点击为 0
-        // Activated links plus newest links; most of the newest were skipped and never activated, so they show 0
-        Map<Long, AdsClickTrack> merged = new LinkedHashMap<>();
-        List<AdsClickTrack> reached = clickTrackRepository.findReached(adsOwner, page);
-        for (AdsClickTrack track : reached) {
-            merged.put(track.getId(), track);
-        }
-        for (AdsClickTrack track : clickTrackRepository.findRecent(adsOwner, page)) {
-            merged.putIfAbsent(track.getId(), track);
-        }
-        List<AdsClickTrack> tracks = merged.values().stream()
-                .sorted(java.util.Comparator.comparing(AdsClickTrack::getId).reversed())
-                .toList();
-        log.info("click summary owner={} reached={} total={}", adsOwner, reached.size(), tracks.size());
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), 500);
+        PageRequest pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "id"));
+        Specification<AdsClickTrack> specification = buildClickSummarySpec(
+                adsOwner, owner, platformName, campainName, clickFilter);
+        Page<AdsClickTrack> trackPage = clickTrackRepository.findAll(specification, pageable);
+        List<AdsClickTrack> tracks = trackPage.getContent();
+        log.info("click summary owner={} page={} size={} filters ownerFilter={} platform={} campaign={} clickFilter={} total={}",
+                adsOwner, safePage, safeSize, owner, platformName, campainName, clickFilter, trackPage.getTotalElements());
 
         // 真实点击数来自 ShiftLink.DISPLAY_TIMES(Google Ads 上报驱动), 不是 /api/click 的命中数
         // real clicks come from ShiftLink.DISPLAY_TIMES driven by Google Ads reports
@@ -564,16 +574,20 @@ public class PostBackAttributionService {
         }
 
         Map<String, Object[]> orderAgg = new HashMap<>();
-        for (Object[] row : postBackRepository.aggregateByClickId(adsOwner)) {
-            if (row[0] != null) {
-                orderAgg.put(row[0].toString(), row);
+        List<String> clickIds = tracks.stream()
+                .map(AdsClickTrack::getClickId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (!clickIds.isEmpty()) {
+            for (Object[] row : postBackRepository.aggregateByClickIdIn(adsOwner, clickIds)) {
+                if (row[0] != null) {
+                    orderAgg.put(row[0].toString(), row);
+                }
             }
         }
 
         List<Map<String, Object>> rows = new ArrayList<>();
-        java.util.Set<String> owners = new java.util.TreeSet<>();
-        java.util.Set<String> platforms = new java.util.TreeSet<>();
-        java.util.Set<String> brands = new java.util.TreeSet<>();
         for (AdsClickTrack track : tracks) {
             Object[] agg = orderAgg.get(track.getClickId());
             Map<String, Object> row = new LinkedHashMap<>();
@@ -594,18 +608,22 @@ public class PostBackAttributionService {
             row.put("commission", agg == null || agg[3] == null ? BigDecimal.ZERO : new BigDecimal(agg[3].toString()));
             row.put("fullUrl", track.getFullUrl());
             rows.add(row);
-            if (StringUtils.hasText(track.getAdsOwner())) owners.add(track.getAdsOwner());
-            if (StringUtils.hasText(track.getPlatformName())) platforms.add(track.getPlatformName());
-            if (StringUtils.hasText(track.getCampainName())) brands.add(track.getCampainName());
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
+        result.put("content", rows);
+        result.put("number", trackPage.getNumber());
+        result.put("size", trackPage.getSize());
+        result.put("totalElements", trackPage.getTotalElements());
+        result.put("totalPages", trackPage.getTotalPages());
+
+        // backward compatibility for older frontend code still reading "clicks"
         result.put("clicks", rows);
-        result.put("reachedLinks", reached.size());
+        result.put("reachedLinks", clickTrackRepository.countReached(adsOwner));
         result.put("campaignClicksTotal", clicksByTask.values().stream().mapToLong(Long::longValue).sum());
-        result.put("owners", new ArrayList<>(owners));
-        result.put("platforms", new ArrayList<>(platforms));
-        result.put("brands", new ArrayList<>(brands));
+        result.put("owners", clickTrackRepository.distinctOwners(adsOwner));
+        result.put("platforms", clickTrackRepository.distinctPlatforms(adsOwner));
+        result.put("brands", clickTrackRepository.distinctBrands(adsOwner));
         return result;
     }
 
@@ -813,6 +831,65 @@ public class PostBackAttributionService {
                 && Arrays.stream(user.getUserRole().split(","))
                 .map(String::trim)
                 .anyMatch(role -> "admin".equalsIgnoreCase(role));
+    }
+
+    private Specification<AdsClickTrack> buildClickSummarySpec(
+            String scopedAdsOwner,
+            String owner,
+            String platformName,
+            String campainName,
+            String clickFilterRaw) {
+        ClickFilter clickFilter = ClickFilter.from(clickFilterRaw);
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (StringUtils.hasText(scopedAdsOwner)) {
+                predicates.add(cb.equal(cb.lower(root.get("adsOwner")), scopedAdsOwner.trim().toLowerCase(java.util.Locale.ROOT)));
+            }
+            if (StringUtils.hasText(owner)) {
+                predicates.add(cb.equal(cb.lower(root.get("adsOwner")), owner.trim().toLowerCase(java.util.Locale.ROOT)));
+            }
+            if (StringUtils.hasText(platformName)) {
+                predicates.add(cb.equal(cb.lower(root.get("platformName")), platformName.trim().toLowerCase(java.util.Locale.ROOT)));
+            }
+            if (StringUtils.hasText(campainName)) {
+                predicates.add(cb.equal(cb.lower(root.get("campainName")), campainName.trim().toLowerCase(java.util.Locale.ROOT)));
+            }
+            if (clickFilter == ClickFilter.HAS_TRACKED_HITS) {
+                predicates.add(cb.greaterThan(cb.coalesce(root.get("clickCount"), 0L), 0L));
+            } else if (clickFilter == ClickFilter.NO_TRACKED_HITS) {
+                predicates.add(cb.equal(cb.coalesce(root.get("clickCount"), 0L), 0L));
+            } else if (clickFilter == ClickFilter.HAS_ORDERS || clickFilter == ClickFilter.NO_ORDERS) {
+                var subQuery = query.subquery(Long.class);
+                var postBackRoot = subQuery.from(AdsNormalPostBack.class);
+                subQuery.select(cb.literal(1L));
+                subQuery.where(cb.equal(postBackRoot.get("clickId"), root.get("clickId")));
+                Predicate hasOrders = cb.exists(subQuery);
+                predicates.add(clickFilter == ClickFilter.HAS_ORDERS ? hasOrders : cb.not(hasOrders));
+            }
+            return predicates.isEmpty() ? cb.conjunction() : cb.and(predicates.toArray(new Predicate[0]));
+        };
+    }
+
+    private enum ClickFilter {
+        ALL,
+        HAS_TRACKED_HITS,
+        NO_TRACKED_HITS,
+        HAS_ORDERS,
+        NO_ORDERS;
+
+        private static ClickFilter from(String raw) {
+            if (!StringUtils.hasText(raw)) {
+                return ALL;
+            }
+            String value = raw.trim().toLowerCase(java.util.Locale.ROOT);
+            return switch (value) {
+                case "has-clicks", "with-clicks", "clicked", "gt0", "clicks>0" -> HAS_TRACKED_HITS;
+                case "no-clicks", "without-clicks", "unclicked", "eq0", "clicks=0" -> NO_TRACKED_HITS;
+                case "has-orders", "with-orders", "ordered", "orders>0" -> HAS_ORDERS;
+                case "no-orders", "without-orders", "unordered", "orders=0" -> NO_ORDERS;
+                default -> ALL;
+            };
+        }
     }
 
     // 供跨账号批量操作解析归属, 允许返回 null 表示全部 / all-owner scope for batch operations

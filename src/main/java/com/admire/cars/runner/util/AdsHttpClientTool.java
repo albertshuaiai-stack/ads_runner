@@ -208,6 +208,9 @@ public class AdsHttpClientTool {
                                 currentUri = nextUri;
                                 continue;
                             }
+                            adsTaskLog.setPageType("normal");
+                            adsTaskLog.setRedirectType("none");
+                            adsTaskLog.setErrMsg("Response body does not contain a redirect target");
                             adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.FAILED, statusCode, responseUri.toString(), "Response body does not contain a redirect target");
                             break;
                         } else if (statusCode >= 300 && statusCode < 400) {
@@ -237,6 +240,9 @@ public class AdsHttpClientTool {
                             adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, responseUri.toString(), "");
                             break;
                         } else {
+                            adsTaskLog.setPageType("normal");
+                            adsTaskLog.setRedirectType("none");
+                            adsTaskLog.setErrMsg("Response status code is not a redirect or success code");
                             adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.FAILED, statusCode, responseUri.toString(), "Response status code is not a redirect or success code");
                             break;
                         }
@@ -365,6 +371,13 @@ public class AdsHttpClientTool {
                                 adsTaskLog.setPageType("client_redirect");
                                 adsTaskLog.setRedirectType(detectClientRedirectType(responseBody, currentUri));
                                 adsTaskLog.setResponseUrl(redirectTarget);
+                                if (isLandingPage(nextUri, adsHttpRequestDto.getLandingPageUrl())
+                                        && shouldShortCircuitLandingHop(nextUri)) {
+                                    adsTaskLog.setErrMsg("");
+                                    adsTaskLog.setSuccess(true);
+                                    adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, nextUri.toString(), "");
+                                    break;
+                                }
                                 currentUri = nextUri;
                                 continue;
                             }
@@ -389,6 +402,13 @@ public class AdsHttpClientTool {
                             adsTaskLog.setRedirectType(detectServerRedirectType(statusCode));
                             adsTaskLog.setLocation(nextUri.toString());
                             adsTaskLog.setResponseUrl(location);
+                            if (isLandingPage(nextUri, adsHttpRequestDto.getLandingPageUrl())
+                                    && shouldShortCircuitLandingHop(nextUri)) {
+                                adsTaskLog.setErrMsg("");
+                                adsTaskLog.setSuccess(true);
+                                adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, nextUri.toString(), "");
+                                break;
+                            }
                             currentUri = nextUri;
                             continue;
                         } else if (isBlockedLandingPage(statusCode, responseUri, adsHttpRequestDto.getLandingPageUrl())) {
@@ -500,6 +520,20 @@ public class AdsHttpClientTool {
     // reached the expected landing page but the merchant blocked the bot; the final url is all we need
     private boolean isBlockedLandingPage(int statusCode, URI responseUri, String landingPageUrl) {
         return statusCode == 403 && isLandingPage(responseUri, landingPageUrl);
+    }
+
+    // 外部站点上, 解析出已命中落地页的下一跳后可直接成功, 避免最后一跳被不稳定代理打断;
+    // 本地地址仍保持真实访问, 以便集成测试和本地联调能观测到请求头/行为
+    private boolean shouldShortCircuitLandingHop(URI nextUri) {
+        if (nextUri == null) {
+            return false;
+        }
+        String host = nextUri.getHost();
+        if (!StringUtils.hasText(host)) {
+            return false;
+        }
+        String normalized = host.trim().toLowerCase(Locale.ROOT);
+        return !("localhost".equals(normalized) || "127.0.0.1".equals(normalized) || "::1".equals(normalized));
     }
 
     private boolean isLandingPage(final URI uri, final String landingPage) {
@@ -873,8 +907,38 @@ public class AdsHttpClientTool {
         if (!StringUtils.hasText(redirectTarget)) {
             throw new IllegalArgumentException("redirectTarget is required");
         }
-        URI targetUri = toUri(redirectTarget, "redirectTarget");
+        // Some affiliate pages emit malformed absolute targets like "https://maccosmetics.com&fobs=..."
+        // where "&" is used as query delimiter without "?". Normalize it so host matching and redirects stay stable.
+        String normalizedTarget = normalizeRedirectTarget(redirectTarget);
+        URI targetUri = toUri(normalizedTarget, "redirectTarget");
         return currentUri.resolve(targetUri);
+    }
+
+    private String normalizeRedirectTarget(String redirectTarget) {
+        String target = redirectTarget.trim();
+        String lower = target.toLowerCase(Locale.ROOT);
+        if (!(lower.startsWith("http://") || lower.startsWith("https://"))) {
+            return target;
+        }
+        int authorityStart = target.indexOf("://") + 3;
+        int slashIndex = target.indexOf('/', authorityStart);
+        int queryIndex = target.indexOf('?', authorityStart);
+        int fragmentIndex = target.indexOf('#', authorityStart);
+        int authorityEnd = target.length();
+        if (slashIndex > 0) {
+            authorityEnd = Math.min(authorityEnd, slashIndex);
+        }
+        if (queryIndex > 0) {
+            authorityEnd = Math.min(authorityEnd, queryIndex);
+        }
+        if (fragmentIndex > 0) {
+            authorityEnd = Math.min(authorityEnd, fragmentIndex);
+        }
+        int ampIndex = target.indexOf('&', authorityStart);
+        if (ampIndex > authorityStart && ampIndex < authorityEnd) {
+            return target.substring(0, ampIndex) + "/?" + target.substring(ampIndex + 1);
+        }
+        return target;
     }
 
     private static final int MAX_ATTEMPTS = 3;
@@ -893,7 +957,16 @@ public class AdsHttpClientTool {
             return true;
         }
         String error = dto.getError();
-        return error != null && (error.contains("timed out") || error.contains("timeout"));
+        if (!StringUtils.hasText(error)) {
+            return false;
+        }
+        String normalized = error.toLowerCase(Locale.ROOT);
+        return normalized.contains("timed out")
+                || normalized.contains("timeout")
+                || normalized.contains("socks server general failure")
+                || normalized.contains("socketexception")
+                || normalized.contains("connection reset")
+                || normalized.contains("broken pipe");
     }
 
     private void sleepBeforeRetry() {

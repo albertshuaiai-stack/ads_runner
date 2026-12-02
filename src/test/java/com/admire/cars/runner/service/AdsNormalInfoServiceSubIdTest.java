@@ -95,7 +95,7 @@ class AdsNormalInfoServiceSubIdTest {
 
     @Test
     void urlTooLongAfterAppendKeepsOriginal() {
-        String url = "https://www.bonusarrive.com/link?ad=" + "x".repeat(120);
+        String url = "https://www.bonusarrive.com/link?ad=" + "x".repeat(AdsNormalInfoService.AFFILITE_URL_MAX_LENGTH);
         assertEquals(url, AdsNormalInfoService.ensureSubIdPlaceholder(url));
     }
 }

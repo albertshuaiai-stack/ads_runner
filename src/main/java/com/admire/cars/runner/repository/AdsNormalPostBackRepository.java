@@ -140,6 +140,16 @@ public interface AdsNormalPostBackRepository extends JpaRepository<AdsNormalPost
             """)
     List<Object[]> aggregateByClickId(@Param("adsOwner") String adsOwner);
 
+    @Query("""
+            select p.clickId, count(p), coalesce(sum(p.orderAmount), 0),
+                   coalesce(sum(p.userCommissionAmount), 0)
+            from AdsNormalPostBack p
+            where (:adsOwner is null or p.adsOwner = :adsOwner)
+              and p.clickId in :clickIds
+            group by p.clickId
+            """)
+    List<Object[]> aggregateByClickIdIn(@Param("adsOwner") String adsOwner, @Param("clickIds") List<String> clickIds);
+
     // 按联盟平台聚合, 支持后续接入更多平台 / aggregate by affiliate network
     @Query("""
             select p.affiliateSite, count(p), coalesce(sum(p.orderAmount), 0),

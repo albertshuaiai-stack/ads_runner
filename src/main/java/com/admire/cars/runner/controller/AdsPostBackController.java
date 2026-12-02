@@ -130,11 +130,17 @@ public class AdsPostBackController {
     @GetMapping("/click-summary")
     public ResponseEntity<Map<String, Object>> clickSummary(
             @RequestParam(required = false) String adsOwner,
-            @RequestParam(defaultValue = "500") int size,
+            @RequestParam(required = false) String owner,
+            @RequestParam(required = false) String platformName,
+            @RequestParam(required = false) String campainName,
+            @RequestParam(required = false) String clickFilter,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size,
             HttpServletRequest request) {
         try {
             return ResponseEntity.ok(postBackAttributionService.clickSummary(
-                    adsOwner, getUserIdOrNull(request), size));
+                    adsOwner, owner, platformName, campainName, clickFilter,
+                    getUserIdOrNull(request), page, size));
         } catch (IllegalArgumentException ex) {
             return badRequest(ex);
         }

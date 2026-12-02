@@ -20,6 +20,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -295,6 +297,32 @@ class AdsHttpClientToolTest {
     }
 
     @Test
+    void applyAffiliateAd_normalTracksUntilNoRedirectEvenAfterLandingLikeHop() throws Exception {
+        HttpServer server = startLandingLikeHopThenNoRedirectServer();
+        try {
+            String baseUrl = "http://localhost:" + server.getAddress().getPort();
+            AdsNormalInfo adsNormalInfo = new AdsNormalInfo();
+            adsNormalInfo.setAffiliteUrl(baseUrl + "/index/index/openurl");
+            adsNormalInfo.setLandingPageUrl(baseUrl + "/landing");
+            adsNormalInfo.setCampainCountry("US");
+            adsNormalInfo.setDynamicProxyInfo(null);
+            adsNormalInfo.setAdsOwner("13800000000");
+            adsNormalInfo.setCampainName("Normal Campaign");
+            adsNormalInfo.setPlatformName("Platform");
+            adsNormalInfo.setStatus("RUNNING");
+            mockCommonDependencies();
+
+            AdsHttpResponseDto response = adsHttpClientTool.applyAffiliateAd(adsNormalInfo);
+
+            assertEquals(StatusConstant.FAILED, response.getStatus());
+            assertEquals(baseUrl + "/final-offlanding", response.getUrl());
+            assertTrue(response.getError().contains("redirect target"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void applyAffiliateAd_normalFollowsOneLinkHiddenInputRedirect() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
         server.createContext("/index/index/openurl", exchange -> {
@@ -411,6 +439,20 @@ class AdsHttpClientToolTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void shouldRetry_retriesSocksGeneralFailure() throws Exception {
+        Method method = AdsHttpClientTool.class.getDeclaredMethod("shouldRetry", AdsHttpResponseDto.class);
+        method.setAccessible(true);
+
+        AdsHttpResponseDto retryable = new AdsHttpResponseDto(StatusConstant.FAILED, -1, null, "SOCKS server general failure");
+        boolean retry = (Boolean) method.invoke(adsHttpClientTool, retryable);
+        assertTrue(retry);
+
+        AdsHttpResponseDto nonRetryable = new AdsHttpResponseDto(StatusConstant.FAILED, 500, null, "Response body does not contain a redirect target");
+        boolean noRetry = (Boolean) method.invoke(adsHttpClientTool, nonRetryable);
+        assertFalse(noRetry);
     }
 
     private void mockCommonDependencies() {
@@ -585,6 +627,33 @@ class AdsHttpClientToolTest {
         });
         server.createContext("/final", exchange -> {
             byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private HttpServer startLandingLikeHopThenNoRedirectServer() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/index/index/openurl", exchange -> {
+            String host = exchange.getRequestHeaders().getFirst("Host");
+            String body = "<html><head><script>window.location.href='http://" + host
+                    + "/landing?token=abc';</script></head><body>redirecting</body></html>";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.createContext("/landing", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/final-offlanding");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/final-offlanding", exchange -> {
+            byte[] body = "done".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
