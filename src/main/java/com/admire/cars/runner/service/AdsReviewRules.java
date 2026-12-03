@@ -45,8 +45,10 @@ public final class AdsReviewRules {
     static final double POLLUTED_TERM_COST_SHARE = 0.4;
     // 无佣金信息且零单时, 按天数判停所需的最低已判花费 USD / judged spend needed for a time-based stop without commission info
     static final double NO_PLAN_STOP_SPEND = 15.0;
-    // 零转化硬止损: 累计花费超过 $15 或点击超过 100 次仍无有效订单, 不看天数/延迟/流量污染直接停
-    // hard stop with no conversion: over $15 spent or over 100 clicks, regardless of days, lag or traffic quality
+    // 零转化硬止损: 去掉延迟期后仍无有效订单, 有方案时已回齐花费达到 3 倍单笔净佣金即停, 无方案时超过 $15 或 100 次点击即停;
+    // 不看天数和流量污染
+    // hard stop with no conversion, on spend outside the lag window: the plan stop line (3x net commission) when there
+    // is a plan, otherwise over $15 or over 100 clicks; regardless of days or traffic quality
     static final double ZERO_ORDER_STOP_SPEND = 15.0;
     static final long ZERO_ORDER_STOP_CLICKS = 100;
     // 今天或昨天有花费才算仍在花钱 (Google Ads 账户时区与服务器可能差一天) / spend today or yesterday = still spending
@@ -71,7 +73,7 @@ public final class AdsReviewRules {
             Boolean searchPartners, Boolean displayNetwork, String geoTargetType, String biddingStrategy,
             Double cpcCeilingUsd, Double budgetLostShare, Double rankLostShare,
             LocalDate today, Integer daysRunning,
-            int reportLagDays, Double lagCostUsd,
+            int reportLagDays, Double lagCostUsd, Long lagClicks,
             double commissionApprovedMatured, double commissionPendingMatured,
             Double nonBuyingTermCostShare, LocalDate lastSpendDate) {
     }
@@ -180,9 +182,21 @@ public final class AdsReviewRules {
         boolean matureForSilence = m.daysRunning() != null && m.daysRunning() >= MIN_JUDGE_DAYS + lag;
         String decision;
         boolean noConversion = m.approved() + m.pending() == 0;
-        if (noConversion && (cost > ZERO_ORDER_STOP_SPEND || m.lifetimeClicks() > ZERO_ORDER_STOP_CLICKS)) {
-            reasons.add("No conversion after " + money(cost) + " and " + m.lifetimeClicks() + " clicks (stop at over "
-                    + money(ZERO_ORDER_STOP_SPEND) + " or over " + ZERO_ORDER_STOP_CLICKS + " clicks).");
+        long lagClicks = m.lagClicks() == null ? 0 : Math.max(0, Math.min(m.lagClicks(), m.lifetimeClicks()));
+        long maturedClicks = m.lifetimeClicks() - lagClicks;
+        metrics.put("maturedClicks", maturedClicks);
+        boolean hardStop = stopSpend != null
+                ? maturedCost >= stopSpend
+                : maturedCost > ZERO_ORDER_STOP_SPEND || maturedClicks > ZERO_ORDER_STOP_CLICKS;
+        if (noConversion && hardStop) {
+            String lagNote = lagCost > 0 || lagClicks > 0
+                    ? " outside the last " + lag + " days still awaiting orders" : "";
+            String line = stopSpend != null
+                    ? "stop at " + money(stopSpend) + ", 3x net commission per order"
+                    : "stop at over " + money(ZERO_ORDER_STOP_SPEND) + " or over " + ZERO_ORDER_STOP_CLICKS
+                    + " clicks without commission info";
+            reasons.add("No conversion after " + money(maturedCost) + " and " + maturedClicks + " clicks" + lagNote
+                    + " (" + line + ").");
             actions.add(0, "Pause the Google Ads campaign and the normal task today.");
             settingActions(m, STOP, cpc, breakEvenCpc, approvalRate, decided, actions);
             return new Decision(STOP, reasons, actions, metrics);

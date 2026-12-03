@@ -20,7 +20,7 @@ class AdsReviewRulesTest {
                                                double commissionApproved, double commissionPending,
                                                Double planNet, Boolean partners, String bidding) {
         return metrics(cost, clicks, approved, pending, rejected, commissionApproved, commissionPending,
-                planNet, partners, bidding, null, approved + pending + rejected);
+                planNet, partners, bidding, null, approved + pending);
     }
 
     private AdsReviewRules.TaskMetrics metrics(double cost, long clicks, long approved, long pending, long rejected,
@@ -38,7 +38,8 @@ class AdsReviewRulesTest {
                                                Integer daysRunning, long orders7d,
                                                Double lagCost, double approvedMatured, double pendingMatured,
                                                Map<String, Long> networkClicks, Double nonBuyingShare) {
-        long orders = approved + pending + rejected;
+        long orders = approved + pending;
+        Long lagClicks = lagCost == null || cost <= 0 ? null : Math.round(clicks * Math.min(1.0, lagCost / cost));
         return new AdsReviewRules.TaskMetrics(
                 1L, "brand", "RUNNING",
                 clicks, cost,
@@ -50,7 +51,7 @@ class AdsReviewRulesTest {
                 partners, false, "PRESENCE", bidding,
                 null, null, null,
                 TODAY, daysRunning,
-                AdsReviewRules.DEFAULT_REPORT_LAG_DAYS, lagCost, approvedMatured, pendingMatured, nonBuyingShare,
+                AdsReviewRules.DEFAULT_REPORT_LAG_DAYS, lagCost, lagClicks, approvedMatured, pendingMatured, nonBuyingShare,
                 TODAY);
     }
 
@@ -68,7 +69,7 @@ class AdsReviewRulesTest {
                 1L, "new", "RUNNING", 0, null, false, null, 0, 0, null, Map.of(),
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null,
                 null, null, null, null, null, null, null, TODAY, null,
-                3, null, 0, 0, null, null);
+                3, null, null, 0, 0, null, null);
 
         assertEquals(AdsReviewRules.NO_DATA, AdsReviewRules.decide(m).decision());
     }
@@ -226,14 +227,55 @@ class AdsReviewRulesTest {
     }
 
     @Test
-    void zeroConversionOverFifteenDollarsStopsOnDayOne() {
-        // day 1, no plan, all spend still in the lag window
+    void zeroConversionSpendInTheLagWindowIsNotHardStopped() {
+        // day 1, no plan, all 15.5 spend and 120 clicks still in the lag window
         AdsReviewRules.Decision decision = AdsReviewRules.decide(
-                metrics(15.5, 60, 0, 0, 0, 0, 0, null, false, "MANUAL_CPC", 1, 0,
-                        15.5, 0, 0, Map.of("SEARCH", 60L), null));
+                metrics(15.5, 120, 0, 0, 0, 0, 0, null, false, "MANUAL_CPC", 1, 0,
+                        15.5, 0, 0, Map.of("SEARCH", 120L), null));
+
+        assertEquals(AdsReviewRules.WATCH, decision.decision());
+    }
+
+    @Test
+    void zeroConversionOverFifteenDollarsOutsideTheLagStops() {
+        // day 4, no plan, 20 spent of which 4 in the lag window => 16 judged
+        AdsReviewRules.Decision decision = AdsReviewRules.decide(
+                metrics(20.0, 80, 0, 0, 0, 0, 0, null, false, "MANUAL_CPC", 4, 0,
+                        4.0, 0, 0, Map.of("SEARCH", 80L), null));
 
         assertEquals(AdsReviewRules.STOP, decision.decision());
-        assertTrue(decision.reasons().get(0).startsWith("No conversion after"));
+        assertTrue(decision.reasons().get(0).startsWith("No conversion after $16.00"));
+    }
+
+    @Test
+    void zeroConversionWithHighCommissionPlanWaitsForThePlanStopLine() {
+        // net 20 per order => stop line 60; 30 spent and 150 clicks is not enough
+        AdsReviewRules.Decision watch = AdsReviewRules.decide(
+                metrics(30.0, 150, 0, 0, 0, 0, 0, 20.0, false, "MANUAL_CPC", 4, 0));
+        AdsReviewRules.Decision stop = AdsReviewRules.decide(
+                metrics(61.0, 300, 0, 0, 0, 0, 0, 20.0, false, "MANUAL_CPC", 4, 0));
+
+        assertEquals(AdsReviewRules.WATCH, watch.decision());
+        assertEquals(AdsReviewRules.STOP, stop.decision());
+        assertTrue(stop.reasons().get(0).contains("3x net commission"));
+    }
+
+    @Test
+    void rejectedOrdersInTheLastSevenDaysDoNotBlockTheSilenceStop() {
+        // day 12, 2 old approved orders worth 20 on 10 spend, only rejected orders recently => orders7d 0
+        AdsReviewRules.Decision decision = AdsReviewRules.decide(
+                metrics(10.0, 100, 2, 0, 3, 20, 0, 7.0, false, "MANUAL_CPC", 12, 0));
+
+        assertEquals(AdsReviewRules.STOP, decision.decision());
+    }
+
+    @Test
+    void rejectedOrdersDoNotCountTowardsScale() {
+        // 4 approved + 3 rejected: ROAS 2.0 but only 4 valid orders => CONTINUE, not SCALE
+        AdsReviewRules.Decision decision = AdsReviewRules.decide(
+                metrics(20.0, 100, 4, 0, 3, 40, 0, null, false, "MANUAL_CPC"));
+
+        assertEquals(AdsReviewRules.CONTINUE, decision.decision());
     }
 
     @Test
@@ -257,7 +299,7 @@ class AdsReviewRulesTest {
     @Test
     void onlyRejectedOrdersCountAsNoConversion() {
         AdsReviewRules.Decision decision = AdsReviewRules.decide(
-                metrics(3.6, 150, 0, 0, 6, 0, 0, null, false, "MANUAL_CPC", 3, 6));
+                metrics(3.6, 150, 0, 0, 6, 0, 0, null, false, "MANUAL_CPC", 3, 0));
 
         assertEquals(AdsReviewRules.STOP, decision.decision());
     }
@@ -364,7 +406,7 @@ class AdsReviewRulesTest {
                 1L, "fresh", "RUNNING", 49, null, false, null, 0, 0, null, Map.of(),
                 11, 0, 11, 0, 0, 7.79, 7.79, 0, 0, 0, null, null,
                 null, null, null, null, null, null, null, TODAY, null,
-                3, null, 0, 7.79, null, null);
+                3, null, null, 0, 7.79, null, null);
 
         assertEquals(AdsReviewRules.NO_DATA, AdsReviewRules.decide(m).decision());
     }
@@ -383,7 +425,7 @@ class AdsReviewRulesTest {
                 1L, "old", "PAUSED", 10, 3.0, true, TODAY, 0, 0, 0.0, Map.of(),
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0, null,
                 null, null, null, null, null, null, null, TODAY, null,
-                3, null, 0, 0, null, null);
+                3, null, null, 0, 0, null, null);
 
         assertEquals(AdsReviewRules.PAUSED, AdsReviewRules.decide(m).decision());
     }
@@ -409,6 +451,6 @@ class AdsReviewRulesTest {
                 1L, "sallybeauty", "PAUSED", 337, 15.4, true, TODAY, 100, 1000, 10.8, Map.of("SEARCH", 100L),
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0, null,
                 null, null, null, null, null, null, null, TODAY, 9,
-                3, 0.0, 0, 0, null, lastSpend);
+                3, 0.0, null, 0, 0, null, lastSpend);
     }
 }

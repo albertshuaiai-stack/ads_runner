@@ -315,6 +315,7 @@ public class AdsAdvisorService {
         long impressions7d = 0;
         double cost7d = 0;
         double lagCost = 0;
+        long lagClicks = 0;
         boolean costConvertible = true;
         LocalDate lastDaily = null;
         LocalDate lastSpend = null;
@@ -322,6 +323,9 @@ public class AdsAdvisorService {
         for (AdsDailyStat stat : daily) {
             clicks7d += value(stat.getClicks());
             impressions7d += value(stat.getImpressions());
+            if (lag > 0 && !stat.getStatDate().isBefore(lagStart)) {
+                lagClicks += value(stat.getClicks());
+            }
             Double usd = usd(stat.getCurrency(), stat.getCost(), rateCache);
             if (usd == null) {
                 costConvertible = false;
@@ -360,12 +364,15 @@ public class AdsAdvisorService {
             LocalDate orderDate = orderDate(order.getOrderTime());
             boolean recent = orderDate != null && !orderDate.isBefore(from7d);
             boolean matured = lag == 0 || orderDate == null || orderDate.isBefore(lagStart);
-            commissionTotal += commission;
             if (StringUtils.hasText(order.getAdvertiserShopName())) {
                 shopNames.add(order.getAdvertiserShopName());
             }
-            if (recent) {
-                orders7d++;
+            // 拒单不算有效订单: 不计入订单数、近 7 天订单数和单笔佣金 / rejected orders are not counted as orders
+            if (!"REJECTED".equals(bucket)) {
+                commissionTotal += commission;
+                if (recent) {
+                    orders7d++;
+                }
             }
             switch (bucket) {
                 case "APPROVED" -> {
@@ -410,7 +417,7 @@ public class AdsAdvisorService {
                 value(task.getLastReportClicks()), lifetimeCost,
                 !daily.isEmpty(), lastDaily, clicks7d, impressions7d,
                 daily.isEmpty() || !costConvertible ? null : cost7d, networkClicks,
-                orders.size(), approved, pending, rejected,
+                approved + pending, approved, pending, rejected,
                 commissionApproved, commissionPending, commissionTotal,
                 orders7d, approved7d, pending7d,
                 planNet, planApproval,
@@ -422,7 +429,7 @@ public class AdsAdvisorService {
                 snapshot == null ? null : toDouble(snapshot.getBudgetLostShare()),
                 snapshot == null ? null : toDouble(snapshot.getRankLostShare()),
                 today, daysRunning,
-                lag, daily.isEmpty() || !costConvertible ? null : lagCost,
+                lag, daily.isEmpty() || !costConvertible ? null : lagCost, daily.isEmpty() ? null : lagClicks,
                 approvedMatured, pendingMatured,
                 nonBuyingTermCostShare(terms), lastSpend);
         AdsReviewRules.Decision decision = AdsReviewRules.decide(metrics);
@@ -705,9 +712,10 @@ public class AdsAdvisorService {
                 md.append(decision).append(' ').append(count).append("  ");
             }
         });
-        md.append("\n\nRules: no approved or pending order after more than $"
-                + (int) AdsReviewRules.ZERO_ORDER_STOP_SPEND + " spend or more than "
-                + AdsReviewRules.ZERO_ORDER_STOP_CLICKS + " clicks = STOP regardless of days; commission counts approved + pending x approval rate; stop line = 3x net commission "
+        md.append("\n\nRules: no approved or pending order after the stop line (3x net commission per order, or more than $"
+                + (int) AdsReviewRules.ZERO_ORDER_STOP_SPEND + " spend / more than "
+                + AdsReviewRules.ZERO_ORDER_STOP_CLICKS + " clicks without commission info) on spend outside the "
+                + "postback lag = STOP regardless of days; commission counts approved + pending x approval rate; stop line = 3x net commission "
                 + "per order with 0 orders; ROAS < 0.3 after the stop line = STOP (WATCH before day 7 when there are orders); "
                 + "0.3-1 = OPTIMIZE (converts but costs too much: lower CPC, fix keywords); >= 1 = CONTINUE; >= 1.3 with 5+ orders = SCALE; day 7 + lag with no order in the "
                 + "last 7 days = STOP (needs $" + (int) AdsReviewRules.NO_PLAN_STOP_SPEND + " judged spend without "
