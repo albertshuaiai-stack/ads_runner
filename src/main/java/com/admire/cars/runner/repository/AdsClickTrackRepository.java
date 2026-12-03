@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -27,12 +28,19 @@ public interface AdsClickTrackRepository extends JpaRepository<AdsClickTrack, Lo
             """)
     List<AdsClickTrack> findRecent(@Param("adsOwner") String adsOwner, Pageable pageable);
 
-    // 已被启用过的链(CLICK_BASE 非空)对应的点击ID; 换链只用最新的链, 中间被跳过的链不会启用
-    // Click ids whose link has been activated; rotation always takes the newest link, skipped ones stay unused
+    List<AdsClickTrack> findByShiftLinkId(Long shiftLinkId);
+
+    List<AdsClickTrack> findByClickIdIn(Collection<String> clickIds);
+
+    // 已被启用过的链对应的点击ID; 换链只用最新的链, 中间被跳过的链不会启用。
+    // Normal 链 24h 后被清理, 所以先看台账上的 ACTIVATED_AT, 旧数据再看仍存在的 ShiftLink.CLICK_BASE
+    // Click ids whose link has been activated; normal links are purged after 24h, so the ledger's ACTIVATED_AT
+    // is checked first and older rows fall back to a still existing ShiftLink.CLICK_BASE
     @Query("""
-            select c from AdsClickTrack c, ShiftLink s
-            where s.id = c.shiftLinkId and s.clickBase is not null
-              and (:adsOwner is null or c.adsOwner = :adsOwner)
+            select c from AdsClickTrack c
+            where (:adsOwner is null or c.adsOwner = :adsOwner)
+              and (c.activatedAt is not null
+                   or exists (select s.id from ShiftLink s where s.id = c.shiftLinkId and s.clickBase is not null))
             order by c.id desc
             """)
     List<AdsClickTrack> findReached(@Param("adsOwner") String adsOwner, Pageable pageable);

@@ -1,5 +1,6 @@
 package com.admire.cars.runner.controller;
 
+import com.admire.cars.runner.dto.PostBackOrderView;
 import com.admire.cars.runner.entity.AdsNormalPostBack;
 import com.admire.cars.runner.entity.User;
 import com.admire.cars.runner.service.AdsNormalPostBackService;
@@ -50,7 +51,7 @@ public class AdsPostBackController {
     }
 
     @GetMapping
-    public ResponseEntity<Page<AdsNormalPostBack>> search(
+    public ResponseEntity<Page<PostBackOrderView>> search(
             @RequestParam(required = false) String adsOwner,
             @RequestParam(required = false) String affiliateSite,
             @RequestParam(required = false) String orderNo,
@@ -72,7 +73,7 @@ public class AdsPostBackController {
                     advertiserShopName,
                     getUserIdOrNull(request),
                     PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "id")));
-            return ResponseEntity.ok(postBacks);
+            return ResponseEntity.ok(postBackAttributionService.describeOrders(postBacks));
         } catch (IllegalArgumentException ex) {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, ex.getMessage(), ex);
         }

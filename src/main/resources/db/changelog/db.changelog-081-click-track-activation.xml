@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- 点击ID台账: 链启用(上线)时间、用完时间、用完时冻结的点击数; Normal 链 24h 后被清理, 这些值要留在台账上 -->
+    <!-- click ledger: when the link went live, when it was used up and its frozen click count; normal links are purged after 24h -->
+    <changeSet id="081-click-track-activation" author="copilot">
+        <preConditions onFail="MARK_RAN">
+            <not>
+                <columnExists tableName="ADS_CLICK_TRACK" columnName="ACTIVATED_AT"/>
+            </not>
+        </preConditions>
+        <addColumn tableName="ADS_CLICK_TRACK">
+            <column name="ACTIVATED_AT" type="DATETIME"/>
+            <column name="USED_UP_AT" type="DATETIME"/>
+            <column name="LINK_CLICKS" type="BIGINT"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

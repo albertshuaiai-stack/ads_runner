@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -34,19 +35,22 @@ public class TrackReportService {
     private final NormalShiftLinkQuotaService normalQuotaService;
     private final AdsNormalInfoRepository adsNormalInfoRepository;
     private final AdsCampaignCostService campaignCostService;
+    private final AdsClickTrackService clickTrackService;
 
     public TrackReportService(UserService userService,
                               ShiftLinkRepository shiftLinkRepository,
                               ShiftLinkRotationHelper rotationHelper,
                               NormalShiftLinkQuotaService normalQuotaService,
                               AdsNormalInfoRepository adsNormalInfoRepository,
-                              AdsCampaignCostService campaignCostService) {
+                              AdsCampaignCostService campaignCostService,
+                              AdsClickTrackService clickTrackService) {
         this.userService = userService;
         this.shiftLinkRepository = shiftLinkRepository;
         this.rotationHelper = rotationHelper;
         this.normalQuotaService = normalQuotaService;
         this.adsNormalInfoRepository = adsNormalInfoRepository;
         this.campaignCostService = campaignCostService;
+        this.clickTrackService = clickTrackService;
     }
 
     @Transactional
@@ -150,6 +154,7 @@ public class TrackReportService {
                 // 本次刚用完, 冻结它的点击数 / used up just now, freeze its click count
                 link.setDisplayTimes(consumed);
                 shiftLinkRepository.save(link);
+                clickTrackService.markUsedUp(link.getId(), consumed, LocalDateTime.now());
             }
             return activateNewest(links, clicks, adsType, campaignName, capacity, link, !alreadyUsedUp);
         }
@@ -179,6 +184,7 @@ public class TrackReportService {
         link.setClickBase(clicks);
         link.setDisplayTimes(0L);
         shiftLinkRepository.save(link);
+        clickTrackService.markActivated(link.getId(), LocalDateTime.now());
         if (from == null) {
             log.info("click base initialized type={} campaign={} linkId={} base={} capacity={}",
                     adsType, campaignName, link.getId(), clicks, capacity);

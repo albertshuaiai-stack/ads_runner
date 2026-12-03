@@ -173,4 +173,7 @@
     <!-- Postback lag days on the pre-launch plan; first spend date on the campaign snapshot -->
     <include file="db/changelog/db.changelog-080-ads-advisor-lag-launch.xml"/>
 
+    <!-- Click ledger keeps link activation / used-up time and frozen link clicks after the shift link is purged -->
+    <include file="db/changelog/db.changelog-081-click-track-activation.xml"/>
+
 </databaseChangeLog>

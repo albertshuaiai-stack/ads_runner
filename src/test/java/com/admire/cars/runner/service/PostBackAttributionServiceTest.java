@@ -334,4 +334,115 @@ class PostBackAttributionServiceTest {
         assertEquals(List.of("2026-11-27", "2026-12-02"), result.get("days"));
         assertEquals(2, ((List<Map<String, Object>>) result.get("rows")).size());
     }
+
+    @Test
+    void describeOrders_estimatesClickTimeFromLinkGoLiveAndAddsOfferId() {
+        java.time.LocalDateTime activated = java.time.LocalDateTime.of(2026, 12, 2, 10, 0);
+        java.time.LocalDateTime usedUp = java.time.LocalDateTime.of(2026, 12, 2, 11, 0);
+        AdsClickTrack track = new AdsClickTrack();
+        track.setClickId(CLICK_ID);
+        track.setAffiliateUrl("https://www.bonusarrive.com/link?ad=133280&c=4216&subid={subid}");
+        track.setCreateDate(activated.minusMinutes(20));
+        track.setActivatedAt(activated);
+        track.setUsedUpAt(usedUp);
+        when(clickTrackRepository.findByClickIdIn(java.util.Set.of(CLICK_ID))).thenReturn(List.of(track));
+
+        AdsNormalPostBack noClickTime = postBack(CLICK_ID);
+        noClickTime.setClickId(CLICK_ID);
+        noClickTime.setClickTime("0");
+        AdsNormalPostBack withClickTime = postBack(CLICK_ID);
+        withClickTime.setClickId(CLICK_ID);
+        withClickTime.setClickTime("2026-12-03 09:59:12");
+
+        List<com.admire.cars.runner.dto.PostBackOrderView> views = service.describeOrders(
+                new org.springframework.data.domain.PageImpl<>(List.of(noClickTime, withClickTime))).getContent();
+
+        assertEquals("133280", views.get(0).getOfferId());
+        assertEquals("LINK_ACTIVATED", views.get(0).getClickTimeSource());
+        assertEquals(activated, views.get(0).getEstimatedClickTime());
+        assertEquals(usedUp, views.get(0).getClickTimeTo());
+        assertEquals("NETWORK", views.get(1).getClickTimeSource());
+        assertNull(views.get(1).getEstimatedClickTime());
+    }
+
+    @Test
+    void postBackOrderView_serializesOrderFieldsFlat() throws Exception {
+        AdsNormalPostBack order = postBack(CLICK_ID);
+        com.admire.cars.runner.dto.PostBackOrderView view = new com.admire.cars.runner.dto.PostBackOrderView(order);
+        view.setOfferId("133280");
+
+        String json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules().writeValueAsString(view);
+
+        assertEquals(true, json.contains("\"orderNo\":\"" + ORDER_NO + "\""));
+        assertEquals(true, json.contains("\"offerId\":\"133280\""));
+        assertEquals(false, json.contains("\"order\":"));
+    }
+
+    @Test
+    void isOrderTimeCopy_flagsClickTimeEqualToOrLaterThanOrderTime() {
+        assertEquals(true, PostBackAttributionService.isOrderTimeCopy("2026-12-03 06:18:57", "2026-12-03 06:18:57"));
+        assertEquals(true, PostBackAttributionService.isOrderTimeCopy("2026-12-03 06:18:30", "2026-12-03 06:18:57"));
+        assertEquals(true, PostBackAttributionService.isOrderTimeCopy("2026-12-03 06:20:00", "2026-12-03 06:18:57"));
+        assertEquals(false, PostBackAttributionService.isOrderTimeCopy("2026-12-03 05:40:00", "2026-12-03 06:18:57"));
+        assertEquals(true, PostBackAttributionService.isOrderTimeCopy("1764713937", "1764713937"));
+        // 格式不同不比较 / different formats are not compared
+        assertEquals(false, PostBackAttributionService.isOrderTimeCopy("1764713937", "2026-12-03 06:18:57"));
+    }
+
+    @Test
+    void describeOrders_ignoresNetworkClickTimeCopiedFromOrderTime() {
+        java.time.LocalDateTime activated = java.time.LocalDateTime.of(2026, 12, 3, 5, 0);
+        AdsClickTrack track = new AdsClickTrack();
+        track.setClickId(CLICK_ID);
+        track.setActivatedAt(activated);
+        track.setUsedUpAt(activated.plusHours(1));
+        when(clickTrackRepository.findByClickIdIn(java.util.Set.of(CLICK_ID))).thenReturn(List.of(track));
+        AdsNormalPostBack order = postBack(CLICK_ID);
+        order.setClickId(CLICK_ID);
+        order.setOrderTime("2026-12-03 06:18:57");
+        order.setClickTime("2026-12-03 06:18:57");
+
+        com.admire.cars.runner.dto.PostBackOrderView view = service.describeOrders(
+                new org.springframework.data.domain.PageImpl<>(List.of(order))).getContent().get(0);
+
+        assertEquals("LINK_ACTIVATED", view.getClickTimeSource());
+        assertEquals(activated, view.getEstimatedClickTime());
+        assertEquals(true, view.isNetworkClickTimeIgnored());
+    }
+
+    @Test
+    void hasNetworkClickTime_rejectsZeroAndEpochStart() {
+        assertEquals(false, PostBackAttributionService.hasNetworkClickTime("0"));
+        assertEquals(false, PostBackAttributionService.hasNetworkClickTime("1970-01-01 08:00:00"));
+        assertEquals(false, PostBackAttributionService.hasNetworkClickTime(" "));
+        assertEquals(true, PostBackAttributionService.hasNetworkClickTime("1764727152"));
+        assertEquals(true, PostBackAttributionService.hasNetworkClickTime("2026-12-03 09:59:12"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void clickSummary_listsClickIdsWithOrdersEvenAfterTheLinkIsPurged() {
+        AdsClickTrack track = new AdsClickTrack();
+        track.setId(7L);
+        track.setClickId(CLICK_ID);
+        track.setAdsOwner(OWNER);
+        track.setShiftLinkId(99L);
+        track.setLinkClicks(1L);
+        track.setAffiliateUrl("https://www.bonusarrive.com/link?ad=560038&c=4216&subid={subid}");
+        when(postBackRepository.aggregateByClickId(OWNER)).thenReturn(
+                List.<Object[]>of(new Object[]{CLICK_ID, 2L, new BigDecimal("30"), new BigDecimal("3")}));
+        when(clickTrackRepository.findByClickIdIn(List.of(CLICK_ID))).thenReturn(List.of(track));
+        when(postBackRepository.aggregateTotal(OWNER)).thenReturn(
+                List.<Object[]>of(new Object[]{3L, new BigDecimal("40"), new BigDecimal("4"), 0L}));
+
+        Map<String, Object> result = service.clickSummary(OWNER, null, 500);
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("clicks");
+        assertEquals(1, rows.size());
+        assertEquals(2L, rows.get(0).get("orderCount"));
+        assertEquals(1L, rows.get(0).get("linkClicks"));
+        assertEquals("560038", rows.get(0).get("offerId"));
+        assertEquals(2L, result.get("ordersWithClickId"));
+        assertEquals(1L, result.get("ordersWithoutClickId"));
+    }
 }

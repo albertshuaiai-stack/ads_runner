@@ -41,6 +41,7 @@ class TrackReportServiceTest {
     private NormalShiftLinkQuotaService quotaService;
     private AdsNormalInfoRepository normalInfoRepository;
     private AdsCampaignCostService costService;
+    private AdsClickTrackService clickTrackService;
     private final List<ShiftLink> normalLinks = new ArrayList<>();
 
     @BeforeEach
@@ -63,8 +64,9 @@ class TrackReportServiceTest {
         quotaService = mock(NormalShiftLinkQuotaService.class);
         normalInfoRepository = mock(AdsNormalInfoRepository.class);
         costService = mock(AdsCampaignCostService.class);
+        clickTrackService = mock(AdsClickTrackService.class);
         service = new TrackReportService(userService, linkRepository, helper,
-                quotaService, normalInfoRepository, costService);
+                quotaService, normalInfoRepository, costService, clickTrackService);
     }
 
     private ShiftLink link(long id, Long clickBase, long displayTimes) {
@@ -125,6 +127,9 @@ class TrackReportServiceTest {
         assertNull(olderUnused.getClickBase());
         assertNull(newerUnused.getClickBase());
         assertEquals(newestUnused, helper.selectForTemplate(normalLinks, 1L).orElseThrow());
+        verify(clickTrackService).markUsedUp(org.mockito.ArgumentMatchers.eq(5L),
+                org.mockito.ArgumentMatchers.eq(1L), any());
+        verify(clickTrackService).markActivated(org.mockito.ArgumentMatchers.eq(9L), any());
     }
 
     @Test

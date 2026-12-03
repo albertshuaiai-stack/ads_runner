@@ -51,6 +51,34 @@ public class AdsClickTrackService {
         return saved;
     }
 
+    // 换链启用该链时记上线时间, 用于估算订单点击时间 / record when rotation put the link live, used to estimate click time
+    @Transactional
+    public void markActivated(Long shiftLinkId, LocalDateTime at) {
+        if (shiftLinkId == null) {
+            return;
+        }
+        for (AdsClickTrack track : adsClickTrackRepository.findByShiftLinkId(shiftLinkId)) {
+            track.setActivatedAt(at);
+            adsClickTrackRepository.save(track);
+            log.info("CLICK_TRACK_ACTIVATED clickId={} shiftLinkId={} at={}", track.getClickId(), shiftLinkId, at);
+        }
+    }
+
+    // 点击上报显示该链用完时记时间和冻结的点击数 / record the used-up time and the frozen link clicks
+    @Transactional
+    public void markUsedUp(Long shiftLinkId, long linkClicks, LocalDateTime at) {
+        if (shiftLinkId == null) {
+            return;
+        }
+        for (AdsClickTrack track : adsClickTrackRepository.findByShiftLinkId(shiftLinkId)) {
+            track.setUsedUpAt(at);
+            track.setLinkClicks(linkClicks);
+            adsClickTrackRepository.save(track);
+            log.info("CLICK_TRACK_USED_UP clickId={} shiftLinkId={} linkClicks={} at={}",
+                    track.getClickId(), shiftLinkId, linkClicks, at);
+        }
+    }
+
     // /api/click 命中时累加真实点击 / count a real hit when the click redirect endpoint is used
     @Transactional
     public Optional<AdsClickTrack> recordRealClick(String clickId) {

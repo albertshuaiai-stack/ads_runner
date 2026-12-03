@@ -1,5 +1,6 @@
 package com.admire.cars.runner.service;
 
+import com.admire.cars.runner.dto.PostBackOrderView;
 import com.admire.cars.runner.entity.AdsCampaignCost;
 import com.admire.cars.runner.entity.AdsClickTrack;
 import com.admire.cars.runner.entity.AdsDailyStat;
@@ -626,10 +627,31 @@ public class PostBackAttributionService {
         for (AdsClickTrack track : clickTrackRepository.findRecent(adsOwner, page)) {
             merged.putIfAbsent(track.getId(), track);
         }
+        Map<String, Object[]> orderAgg = new HashMap<>();
+        for (Object[] row : postBackRepository.aggregateByClickId(adsOwner)) {
+            if (row[0] != null) {
+                orderAgg.put(row[0].toString(), row);
+            }
+        }
+        // 带订单的点击ID必须在列表里, 否则 Click 页订单合计会漏掉超出上面两个窗口的订单
+        // Click ids with orders must be listed, otherwise the Click tab order total misses orders outside both windows
+        Set<String> listedClickIds = new HashSet<>();
+        merged.values().forEach(track -> listedClickIds.add(track.getClickId()));
+        List<String> missingOrderClickIds = orderAgg.keySet().stream()
+                .filter(clickId -> !listedClickIds.contains(clickId))
+                .toList();
+        if (!missingOrderClickIds.isEmpty()) {
+            for (AdsClickTrack track : clickTrackRepository.findByClickIdIn(missingOrderClickIds)) {
+                if (adsOwner == null || adsOwner.equals(track.getAdsOwner())) {
+                    merged.putIfAbsent(track.getId(), track);
+                }
+            }
+        }
         List<AdsClickTrack> tracks = merged.values().stream()
                 .sorted(java.util.Comparator.comparing(AdsClickTrack::getId).reversed())
                 .toList();
-        log.info("click summary owner={} reached={} total={}", adsOwner, reached.size(), tracks.size());
+        log.info("click summary owner={} reached={} withOrdersAdded={} total={}",
+                adsOwner, reached.size(), missingOrderClickIds.size(), tracks.size());
 
         // 真实点击数来自 ShiftLink.DISPLAY_TIMES(Google Ads 上报驱动), 不是 /api/click 的命中数
         // real clicks come from ShiftLink.DISPLAY_TIMES driven by Google Ads reports
@@ -650,15 +672,10 @@ public class PostBackAttributionService {
                 ? adsNormalInfoRepository.findAllByOrderByIdDesc()
                 : adsNormalInfoRepository.findByAdsOwnerOrderByIdDesc(adsOwner);
         Map<Long, Long> clicksByTask = new HashMap<>();
+        Map<Long, String> offerByTask = new HashMap<>();
         for (AdsNormalInfo task : tasks) {
             clicksByTask.put(task.getId(), task.getLastReportClicks() == null ? 0L : task.getLastReportClicks());
-        }
-
-        Map<String, Object[]> orderAgg = new HashMap<>();
-        for (Object[] row : postBackRepository.aggregateByClickId(adsOwner)) {
-            if (row[0] != null) {
-                orderAgg.put(row[0].toString(), row);
-            }
+            offerByTask.put(task.getId(), offerIdOf(task.getAffiliteUrl()));
         }
 
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -673,9 +690,16 @@ public class PostBackAttributionService {
             row.put("platformName", track.getPlatformName());
             row.put("campainName", track.getCampainName());
             row.put("normalAdsId", track.getNormalAdsId());
+            String offerId = offerIdOf(track.getAffiliateUrl());
+            row.put("offerId", offerId != null || track.getNormalAdsId() == null
+                    ? offerId : offerByTask.get(track.getNormalAdsId()));
             row.put("createDate", track.getCreateDate());
-            row.put("linkClicks", track.getShiftLinkId() == null
-                    ? 0L : clicksByLinkId.getOrDefault(track.getShiftLinkId(), 0L));
+            row.put("activatedAt", track.getActivatedAt());
+            row.put("usedUpAt", track.getUsedUpAt());
+            // 链被清理后用台账里冻结的点击数 / after the link is purged use the clicks frozen on the ledger
+            Long linkClicks = track.getShiftLinkId() == null ? null : clicksByLinkId.get(track.getShiftLinkId());
+            row.put("linkClicks", linkClicks != null ? linkClicks
+                    : track.getLinkClicks() == null ? 0L : track.getLinkClicks());
             row.put("campaignClicks", track.getNormalAdsId() == null
                     ? 0L : clicksByTask.getOrDefault(track.getNormalAdsId(), 0L));
             row.put("trackedHits", track.getClickCount() == null ? 0L : track.getClickCount());
@@ -693,11 +717,151 @@ public class PostBackAttributionService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("clicks", rows);
         result.put("reachedLinks", reached.size());
+        // 核对口径: 带点击ID的订单都应出现在上面的行里, 没有点击ID的(PARTIAL/UNMATCHED)不在 Click 页
+        // Cross-check: every order with a click id is in the rows above; orders without one are not on the Click tab
+        long ordersWithClickId = orderAgg.values().stream().mapToLong(row -> toLong(row[1])).sum();
+        List<Object[]> totals = postBackRepository.aggregateTotal(adsOwner);
+        long ordersTotal = totals.isEmpty() || totals.get(0) == null ? 0L : toLong(totals.get(0)[0]);
+        result.put("ordersWithClickId", ordersWithClickId);
+        result.put("ordersWithoutClickId", Math.max(ordersTotal - ordersWithClickId, 0L));
         result.put("campaignClicksTotal", clicksByTask.values().stream().mapToLong(Long::longValue).sum());
         result.put("owners", new ArrayList<>(owners));
         result.put("platforms", new ArrayList<>(platforms));
         result.put("brands", new ArrayList<>(brands));
         return result;
+    }
+
+    // 订单列表补充 offer ID 和估算点击时间: 平台没回传点击时间时, 用点击ID对应链的上线时间估算,
+    // 该链的点击必然发生在链上线到点击上报显示它用完之间
+    // Adds the offer id and an estimated click time to the order list; without a network click time the
+    // click id's link go-live time is used, since the click happened between go-live and the used-up report
+    @Transactional(readOnly = true)
+    public Page<PostBackOrderView> describeOrders(Page<AdsNormalPostBack> orders) {
+        Set<String> clickIds = new HashSet<>();
+        Set<Long> taskIds = new HashSet<>();
+        for (AdsNormalPostBack order : orders.getContent()) {
+            if (StringUtils.hasText(order.getClickId())) {
+                clickIds.add(order.getClickId());
+            }
+            if (order.getNormalAdsId() != null) {
+                taskIds.add(order.getNormalAdsId());
+            }
+        }
+        Map<String, AdsClickTrack> trackByClickId = new HashMap<>();
+        if (!clickIds.isEmpty()) {
+            for (AdsClickTrack track : clickTrackRepository.findByClickIdIn(clickIds)) {
+                trackByClickId.put(track.getClickId(), track);
+                if (track.getNormalAdsId() != null) {
+                    taskIds.add(track.getNormalAdsId());
+                }
+            }
+        }
+        // 台账还没记用完时间的旧数据, 用仍存在的 ShiftLink 补: 已用完的链最后一次更新就是冻结点击数的那次上报
+        // Older rows without a used-up time fall back to a still existing ShiftLink, whose last update froze its clicks
+        List<Long> linkIds = trackByClickId.values().stream()
+                .filter(track -> track.getUsedUpAt() == null && track.getShiftLinkId() != null)
+                .map(AdsClickTrack::getShiftLinkId)
+                .distinct()
+                .toList();
+        Map<Long, ShiftLink> linkById = new HashMap<>();
+        if (!linkIds.isEmpty()) {
+            for (ShiftLink link : shiftLinkRepository.findAllById(linkIds)) {
+                linkById.put(link.getId(), link);
+            }
+        }
+        Map<Long, String> offerByTask = new HashMap<>();
+        if (!taskIds.isEmpty()) {
+            for (AdsNormalInfo task : adsNormalInfoRepository.findAllById(taskIds)) {
+                offerByTask.put(task.getId(), offerIdOf(task.getAffiliteUrl()));
+            }
+        }
+
+        return orders.map(order -> {
+            PostBackOrderView view = new PostBackOrderView(order);
+            AdsClickTrack track = StringUtils.hasText(order.getClickId()) ? trackByClickId.get(order.getClickId()) : null;
+            String offerId = track == null ? null : offerIdOf(track.getAffiliateUrl());
+            if (offerId == null && order.getNormalAdsId() != null) {
+                offerId = offerByTask.get(order.getNormalAdsId());
+            }
+            view.setOfferId(offerId);
+            boolean networkClickTime = hasNetworkClickTime(order.getClickTime());
+            boolean copiedFromOrder = networkClickTime && isOrderTimeCopy(order.getClickTime(), order.getOrderTime());
+            if (networkClickTime && (!copiedFromOrder || track == null)) {
+                view.setClickTimeSource(copiedFromOrder ? "NETWORK_ORDER_TIME" : "NETWORK");
+            } else if (track != null) {
+                ShiftLink link = track.getShiftLinkId() == null ? null : linkById.get(track.getShiftLinkId());
+                LocalDateTime usedUpAt = track.getUsedUpAt();
+                if (usedUpAt == null && link != null && link.getClickBase() != null
+                        && link.getDisplayTimes() != null && link.getDisplayTimes() > 0) {
+                    usedUpAt = link.getUpdateDate();
+                }
+                LocalDateTime from = track.getActivatedAt() != null ? track.getActivatedAt() : track.getCreateDate();
+                view.setClickTimeSource(track.getActivatedAt() != null ? "LINK_ACTIVATED" : "LINK_CREATED");
+                view.setNetworkClickTimeIgnored(copiedFromOrder);
+                view.setEstimatedClickTime(from);
+                view.setClickTimeFrom(from);
+                view.setClickTimeTo(usedUpAt);
+            }
+            return view;
+        });
+    }
+
+    // 平台未回传时常给 0 或 1970 年 / networks send 0 or a 1970 date when they have no click time
+    static boolean hasNetworkClickTime(String clickTime) {
+        if (!StringUtils.hasText(clickTime)) {
+            return false;
+        }
+        String value = clickTime.trim();
+        if (value.matches("-?\\d+")) {
+            return !value.matches("-?0+");
+        }
+        return !value.startsWith("1970") && !value.startsWith("0000");
+    }
+
+    // 回传的点击时间与下单时间相同(1 分钟内)或更晚, 说明平台拿下单时间填的, 不是真实点击时间;
+    // 两者格式不同(时间戳 vs 字符串, 时区可能不同)时不比较
+    // A network click time equal to the order time (within a minute) or later is the order time copied over,
+    // not a real click; values in different formats (epoch vs text, possibly other zones) are not compared
+    static boolean isOrderTimeCopy(String clickTime, String orderTime) {
+        Long click = comparableSeconds(clickTime);
+        Long order = comparableSeconds(orderTime);
+        if (click == null || order == null || (click < 0) != (order < 0)) {
+            return false;
+        }
+        return Math.abs(click) >= Math.abs(order) - 60;
+    }
+
+    private static final java.time.format.DateTimeFormatter NETWORK_TIME =
+            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd[ ]['T']HH:mm[:ss]");
+
+    // 时间戳返回正的秒数, 文本时间返回负的(按 UTC 折算)秒数, 用符号区分两种格式
+    // Epoch values return positive seconds, text values negative seconds (read as UTC); the sign marks the format
+    private static Long comparableSeconds(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        String text = value.trim();
+        if (text.matches("\\d{10}")) {
+            return Long.parseLong(text);
+        }
+        if (text.matches("\\d{13}")) {
+            return Long.parseLong(text) / 1000;
+        }
+        try {
+            String normalized = text.replace('/', '-');
+            if (normalized.length() > 19) {
+                normalized = normalized.substring(0, 19);
+            }
+            return -LocalDateTime.parse(normalized, NETWORK_TIME).toEpochSecond(java.time.ZoneOffset.UTC);
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    // BonusArrive 联盟链接 ad= 即 offer ID, 其他平台按 a= / advertiserId= / ad= is the BonusArrive offer id
+    private String offerIdOf(String affiliateUrl) {
+        String value = firstQueryParam(affiliateUrl, "ad", "a", "advertiserid");
+        return StringUtils.hasText(value) ? value : null;
     }
 
     // 点击ID台账 / click id ledger

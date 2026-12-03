@@ -20,7 +20,7 @@ public final class AdsKeywordRules {
 
     // 不会产生订单的搜索意图, 建议加为否定关键词 / search intents that do not buy, suggested negatives
     public static final List<String> NEGATIVE_INTENT_TERMS = List.of(
-            "login", "log in", "sign in", "signin", "account", "customer service", "customer care",
+            "login", "log in", "log into", "sign in", "sign into", "signin", "portal", "account", "customer service", "customer care",
             "phone number", "contact", "support", "track order", "order status", "tracking",
             "return", "returns", "refund", "cancel", "unsubscribe", "job", "jobs", "career", "careers",
             "hiring", "salary", "near me", "store hours", "store locator", "address", "manual",
@@ -31,7 +31,7 @@ public final class AdsKeywordRules {
             "instructions", "size chart",
             // 去第三方零售商购买, 不记佣金 / buying at a third-party retailer earns no commission
             "where to buy", "amazon", "walmart", "costco", "target", "home depot", "lowes", "lowe's",
-            "best buy", "ebay",
+            "best buy", "ebay", "qvc",
             // 投资者/公司信息 / investor and company info
             "valuation", "net worth");
 

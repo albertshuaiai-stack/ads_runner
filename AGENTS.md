@@ -42,7 +42,8 @@ Spring Boot 3 + Java 17，包根 `com.admire.cars.runner`。部署形态：Windo
   - 暂停（PAUSED）的广告新脚本也上报，但只记花费，不参与换链和额度（避免和同名在投广告的点击混淆）。
   - 按天/按周明细：`buildDailyRows` 一次算出最近 `WEEKLY_WEEKS`(8)×7 天的每天每 offer 行（广告数据来自 `ADS_DAILY_STAT`，订单按 order_time 归一化日期），`daily` 只取最近 7 天，`weekly` 由 `buildWeeklyRows` 按以今天为终点的 7 天窗口合并（同任务按 normalAdsId，否则按 campaignName）。
   - 退单识别：status 命中关键词 reject/refund/cancel/void/decline/revers（不区分大小写）。
-- Click 页 `clickSummary`：返回"已启用过的链 + 最新 500 条"合并，否则最新链全是排队未用的恒为 0。
+- Click 页 `clickSummary`：返回"已启用过的链 + 最新 500 条 + 所有带订单的点击ID"合并，否则最新链全是排队未用的恒为 0。Normal 链 24h 后被清理，所以"已启用"先看台账 `ADS_CLICK_TRACK.ACTIVATED_AT`，链点击数在链被删后回退台账 `LINK_CLICKS`；`TrackReportService` 换链时写 `ACTIVATED_AT`，用完时写 `USED_UP_AT`/`LINK_CLICKS`。返回 `ordersWithClickId`/`ordersWithoutClickId` 供前端核对订单数。每行带 `offerId`（affiliate URL 的 `ad=`，即 BonusArrive offer ID）。
+- 订单列表 `GET /api/postback` 返回 `PostBackOrderView`（订单字段 `@JsonUnwrapped` 平铺 + `offerId` + 估算点击时间）：平台没回传 click_time（空/`0`/1970）时，按点击ID对应链的上线时间估算 `estimatedClickTime`，区间 `clickTimeFrom`（上线）~`clickTimeTo`（上报显示用完）；旧数据没有上线时间时用链生成时间（`LINK_CREATED`）。
 
 ### 5. Normal Task 的 subid 占位符
 - 保存（create/update 走 `validateAndNormalize`）时 `ensureSubIdPlaceholder` 规范化 affiliate URL：`subid=`/`sub_id=`（大小写不敏感）统一成 `subid={subid}`，多处只留一处，缺失则追加；`sub2id=` 不动；超 128 字符放弃追加。

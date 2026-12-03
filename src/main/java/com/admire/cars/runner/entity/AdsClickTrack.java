@@ -64,6 +64,18 @@ public class AdsClickTrack {
     @Column(name = "LAST_CLICK_TIME")
     private LocalDateTime lastClickTime;
 
+    // 链被换链启用(开始挂在 Google Ads 上)的时间 / when rotation activated the link (went live in Google Ads)
+    @Column(name = "ACTIVATED_AT")
+    private LocalDateTime activatedAt;
+
+    // 点击上报显示该链用完的时间, 该链的点击发生在 activatedAt 与此之间 / when a click report showed the link used up
+    @Column(name = "USED_UP_AT")
+    private LocalDateTime usedUpAt;
+
+    // 用完时冻结的 DISPLAY_TIMES, ShiftLink 被清理后仍可展示 / DISPLAY_TIMES frozen at used-up, survives the link purge
+    @Column(name = "LINK_CLICKS")
+    private Long linkClicks;
+
     @Column(name = "CREATE_DATE", nullable = false)
     private LocalDateTime createDate;
 
