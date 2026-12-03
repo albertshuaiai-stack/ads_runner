@@ -2,6 +2,8 @@
 
 Spring Boot 3 + Java 17，包根 `com.admire.cars.runner`。部署形态：Windows 服务器 `C:\ads_app\ads_runner-0.0.1-SNAPSHOT.jar`，端口 8080，profile=prod，MySQL + Quartz JDBC 存储（重启后任务不丢）。
 
+**AI 回复一律用中文**（说明、总结、进度汇报都用中文；代码、命令、文件名、报错原文保持原样）。
+
 ## 系统全景（本仓库是其中一环）
 
 广告联盟链接自动换链系统，共三个独立仓库（都在 GitHub，工作区通常放在 `TestTool/` 下并排）：
