@@ -225,6 +225,7 @@ public class PostBackAttributionService {
             row.put("normalAdsId", task.getId());
             row.put("campainName", task.getCampainName());
             row.put("advertiserId", firstQueryParam(task.getAffiliteUrl(), "ad", "a", "advertiserid"));
+            row.put("offerId", offerIdOf(task.getAffiliteUrl()));
             row.put("campainCountry", task.getCampainCountry());
             row.put("platformName", task.getPlatformName());
             row.put("status", task.getStatus());
@@ -467,6 +468,7 @@ public class PostBackAttributionService {
                 row.put("campaignName", entry.getKey());
                 if (task != null) {
                     row.put("normalAdsId", task.getId());
+                    row.put("offerId", offerIdOf(task.getAffiliteUrl()));
                     row.put("taskStatus", task.getStatus());
                 }
                 row.put("impressions", entry.getValue()[0]);
@@ -489,6 +491,7 @@ public class PostBackAttributionService {
                             : (taskId >= 0 ? "(removed task #" + taskId + ")" : "(unmatched orders)"));
                     if (task != null) {
                         fresh.put("normalAdsId", task.getId());
+                        fresh.put("offerId", offerIdOf(task.getAffiliteUrl()));
                         fresh.put("taskStatus", task.getStatus());
                     } else if (taskId >= 0) {
                         fresh.put("taskStatus", "DELETED");
@@ -566,6 +569,9 @@ public class PostBackAttributionService {
                         fresh.put("campaignName", daily.get("campaignName"));
                         if (taskId != null) {
                             fresh.put("normalAdsId", taskId);
+                        }
+                        if (daily.get("offerId") != null) {
+                            fresh.put("offerId", daily.get("offerId"));
                         }
                         if (daily.get("taskStatus") != null) {
                             fresh.put("taskStatus", daily.get("taskStatus"));
