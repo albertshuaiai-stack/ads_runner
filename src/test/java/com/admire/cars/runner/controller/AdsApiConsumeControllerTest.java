@@ -132,6 +132,56 @@ class AdsApiConsumeControllerTest {
     }
 
     @Test
+    void admitadPostback_mapsMacroParams() {
+        AdsApiConsumeController controller = new AdsApiConsumeController(userService,
+                adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);
+
+        ResponseEntity<Map<String, Object>> response = controller.createByAdmitad(
+                "api-key", "162597", "Proton VPN Many GEOs", "987654321", "ORD-1",
+                "2026-12-09 10:00:00", "99.900", "39.96", "pending",
+                CLICK_ID, null, "2026-12-09 09:58:00", request);
+
+        ArgumentCaptor<AdsNormalPostBack> captor = ArgumentCaptor.forClass(AdsNormalPostBack.class);
+        verify(adsNormalPostBackService).create(captor.capture(), eq("api-key"));
+        AdsNormalPostBack saved = captor.getValue();
+        assertEquals("Admitad", saved.getAffiliateSite());
+        assertEquals("ORD-1", saved.getOrderNo());
+        assertEquals("987654321", saved.getSignId());
+        assertEquals("162597", saved.getAdvertiserShopId());
+        assertEquals(new BigDecimal("99.90"), saved.getOrderAmount());
+        assertEquals(new BigDecimal("39.96"), saved.getUserCommissionAmount());
+        assertEquals("pending", saved.getStatus());
+        assertEquals(CLICK_ID, saved.getSubId());
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+    }
+
+    @Test
+    void admitadPostback_leadWithoutOrderIdUsesActionId() {
+        AdsApiConsumeController controller = new AdsApiConsumeController(userService,
+                adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);
+
+        controller.createByAdmitad("api-key", "18201", null, "555", null,
+                null, null, "5", "approved", CLICK_ID, null, null, request);
+
+        ArgumentCaptor<AdsNormalPostBack> captor = ArgumentCaptor.forClass(AdsNormalPostBack.class);
+        verify(adsNormalPostBackService).create(captor.capture(), eq("api-key"));
+        assertEquals("555", captor.getValue().getOrderNo());
+    }
+
+    @Test
+    void admitadPostback_rejectsInvalidCommission() {
+        AdsApiConsumeController controller = new AdsApiConsumeController(userService,
+                adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);
+
+        ResponseEntity<Map<String, Object>> response = controller.createByAdmitad("api-key", null, null, "1", "o",
+                null, null, "12,5", null, CLICK_ID, null, null, request);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("payment_sum must be a valid decimal number", response.getBody().get("message"));
+        verify(adsNormalPostBackService, org.mockito.Mockito.never()).create(any(AdsNormalPostBack.class), anyString());
+    }
+
+    @Test
     void postback_logsRejectedPostbackWithReason() {
         AdsApiConsumeController controller = new AdsApiConsumeController(userService,
                 adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);

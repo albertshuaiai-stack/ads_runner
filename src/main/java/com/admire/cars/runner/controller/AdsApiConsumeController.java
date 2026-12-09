@@ -258,6 +258,59 @@ public class AdsApiConsumeController {
         return createPostBack(apiKeyParam, adsNormalPostBack);
     }
 
+    /**
+     * Post back for Admitad (Event type = Actions); parameter names are the Admitad macro names
+     * @param offerId [[offer_id]] program ID
+     * @param offerName [[offer_name]]
+     * @param actionId [[action_id]] unique per action
+     * @param orderId [[order_id]] empty for lead actions
+     * @param actionTime [[action_time]]
+     * @param orderSum [[order_sum]]
+     * @param paymentSum [[payment_sum]] commission
+     * @param status [[payment_status]] pending / approved / declined / approved_but_stalled
+     * @param subId [[subid]]
+     * @param subId1 [[subid1]]
+     * @param clickTime [[click_time]]
+     * @return
+     */
+    @RequestMapping(value = "/adm/postback", method = {RequestMethod.GET, RequestMethod.POST})
+    public ResponseEntity<Map<String, Object>> createByAdmitad(
+            @RequestParam(value = "api_key", required = false) String apiKeyParam,
+            @RequestParam(value = "offer_id", required = false) String offerId,
+            @RequestParam(value = "offer_name", required = false) String offerName,
+            @RequestParam(value = "action_id", required = false) String actionId,
+            @RequestParam(value = "order_id", required = false) String orderId,
+            @RequestParam(value = "action_time", required = false) String actionTime,
+            @RequestParam(value = "order_sum", required = false) String orderSum,
+            @RequestParam(value = "payment_sum", required = false) String paymentSum,
+            @RequestParam(value = "payment_status", required = false) String status,
+            @RequestParam(value = "subid", required = false) String subId,
+            @RequestParam(value = "subid1", required = false) String subId1,
+            @RequestParam(value = "click_time", required = false) String clickTime,
+            HttpServletRequest request) {
+
+        AdsNormalPostBack adsNormalPostBack = new AdsNormalPostBack();
+        adsNormalPostBack.setAdvertiserShopId(offerId);
+        adsNormalPostBack.setAdvertiserShopName(offerName);
+        adsNormalPostBack.setSignId(actionId);
+        // 线索类动作没有 order_id, 用全局唯一的 action_id 去重 / lead actions carry no order_id; action_id is unique per action
+        adsNormalPostBack.setOrderNo(StringUtils.hasText(orderId) ? orderId : actionId);
+        adsNormalPostBack.setOrderTime(actionTime);
+        adsNormalPostBack.setAffiliateSite("Admitad");
+        try {
+            adsNormalPostBack.setOrderAmount(parseBigDecimal(orderSum, "order_sum"));
+            adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(paymentSum, "payment_sum"));
+        } catch (IllegalArgumentException e) {
+            return rejectPostBack(adsNormalPostBack, apiKeyParam, e.getMessage());
+        }
+        adsNormalPostBack.setStatus(resolveSubId(status, request, "status"));
+        adsNormalPostBack.setSubId(resolveSubId(subId, request, "sub_id"));
+        adsNormalPostBack.setSubId2(resolveSubId(subId1, request, "sub_id1", "subid2"));
+        adsNormalPostBack.setClickTime(clickTime);
+        log.info("postback with Admitad:{}", adsNormalPostBack);
+        return createPostBack(apiKeyParam, adsNormalPostBack);
+    }
+
 
 
     private ResponseEntity<Map<String, Object>> createPostBack(String apiKeyParam, AdsNormalPostBack adsNormalPostBack) {

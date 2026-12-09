@@ -53,6 +53,18 @@ class AuthInterceptorTest {
 
         when(request.getRequestURI()).thenReturn("/api/yp/postback");
         assertTrue(interceptor.preHandle(request, response, handler));
+
+        when(request.getRequestURI()).thenReturn("/api/adm/postback");
+        assertTrue(interceptor.preHandle(request, response, handler));
+        verifyNoInteractions(response);
+    }
+
+    @Test
+    void admitadGetPostbackWithoutToken_isAllowed() throws Exception {
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getRequestURI()).thenReturn("/api/adm/postback");
+
+        assertTrue(interceptor.preHandle(request, response, handler));
         verifyNoInteractions(response);
     }
 

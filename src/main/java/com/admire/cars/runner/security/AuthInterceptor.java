@@ -12,11 +12,11 @@ import java.io.IOException;
 public class AuthInterceptor implements HandlerInterceptor {
 
     private static final java.util.Set<String> PUBLIC_POSTBACK_PATHS = java.util.Set.of(
-            "/api/postback", "/api/pb/postback", "/api/yp/postback");
+            "/api/postback", "/api/pb/postback", "/api/yp/postback", "/api/adm/postback");
 
     // 没有后台 GET 查询占用的回调路径, GET 回调也放行 / postback paths with no admin GET may also be called via GET
     private static final java.util.Set<String> PUBLIC_GET_POSTBACK_PATHS = java.util.Set.of(
-            "/api/yp/postback");
+            "/api/yp/postback", "/api/adm/postback");
 
     private final JwtTokenService tokenService;
 
