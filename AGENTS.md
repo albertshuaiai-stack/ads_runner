@@ -38,7 +38,7 @@ Spring Boot 3 + Java 17，包根 `com.admire.cars.runner`。部署形态：Windo
 - URL 清理 `sanitizeUriValue` 会转义 `{ } " < > ^ \` 空格 `|` `[]` 等非法字符（shein 的 `network={network}` 宏教训）；`findAuthorityPrefixEnd` 按 `/`、`?`、`#` 中最早的分隔符切分，所以 authority 后直接跟 query 的 URL（如 `https://www.lanebryant.com?camp=AFF|RTN`）也会清洗。
 
 ### 4. Postback 归因与投入产出统计
-- 联盟订单回调 `/api/postback|/api/yp/postback|/api/pb/postback` 落 `ADS_NORMAL_POST_BACK`，`PostBackAttributionService` 按 subId→clickId→normalAdsId 归因（MATCHED/PARTIAL/UNMATCHED）。
+- 联盟订单回调 `/api/postback|/api/yp/postback|/api/pb/postback` 落 `ADS_NORMAL_POST_BACK`（成功返回 200，PartnerBoost 测试不认 201；`/api/yp/postback` 额外允许 GET，其他只收 POST），`PostBackAttributionService` 按 subId→clickId→normalAdsId 归因（MATCHED/PARTIAL/UNMATCHED）。
 - 统计入口 `PostBackAttributionService.stats`（Conversions 页）：每任务 Orders/Refunded/Conversion/Ad Cost(USD)/Profit/ROAS。
   - 广告花费：脚本上报的 `cost`（账户币种累计值）写入花费台账 `ADS_CAMPAIGN_COST`（`AdsCampaignCostService`，按 Google Ads campaign id 一行，旧脚本无 id 时按名称 `NAME:` 一行），**与 Normal 任务生命周期解耦**：删任务、在 Google Ads 删除/同名重建广告后历史投入都保留。任务花费 = 同名台账行之和；总花费 = 当前任务的台账 + 曾绑定过 Normal 任务（`NORMAL_ADS_ID` 非空）但任务已删除的台账，从未绑定的（如 Matrix）不计。用 `EXCHANGE_RATE` 最新汇率折 USD；佣金按 USD 口径；ROAS=佣金÷花费。`ADS_NORMAL_INFO.LAST_REPORT_COST` 仅保留为兼容/台账缺失时的回退。
   - 暂停（PAUSED）的广告新脚本也上报，但只记花费，不参与换链和额度（避免和同名在投广告的点击混淆）。
@@ -49,7 +49,8 @@ Spring Boot 3 + Java 17，包根 `com.admire.cars.runner`。部署形态：Windo
 - 订单列表 `GET /api/postback` 返回 `PostBackOrderView`（订单字段 `@JsonUnwrapped` 平铺 + `offerId` + 估算点击时间）：平台没回传 click_time（空/`0`/1970）时，按点击ID对应链的上线时间估算 `estimatedClickTime`，区间 `clickTimeFrom`（上线）~`clickTimeTo`（上报显示用完）；旧数据没有上线时间时用链生成时间（`LINK_CREATED`）。
 
 ### 5. Normal Task 的 subid 占位符
-- 保存（create/update 走 `validateAndNormalize`）时 `ensureSubIdPlaceholder` 规范化 affiliate URL：`subid=`/`sub_id=`（大小写不敏感）统一成 `subid={subid}`，多处只留一处，缺失则追加；`sub2id=` 不动；超 128 字符放弃追加。
+- 保存（create/update 走 `validateAndNormalize`）时 `ensureSubIdPlaceholder` 规范化 affiliate URL：`subid=`/`sub_id=`（大小写不敏感）统一成 `subid={subid}`，多处只留一处，缺失则追加；`sub2id=` 不动；超 `AFFILIATE_URL_MAX`（512，`ADS_NORMAL_INFO.AFFILITE_URL` 列长）放弃追加。
+- 运行时只替换 `{subid}` / `(subid)` / `{adid}`。非 BonusArrive 平台的点击ID要写在平台回传的参数上：PartnerBoost `uid={subid}`（回传 `uid`）、YeahPromos `tag1={subid}`（Postback `Tag_1={tag1}`）；写平台自己的宏（`{uid}`、`{tag_1}`）会原样发出，归因失败。`platformName` 与 postback 的 `AFFILIATE_SITE` 一致：`BonusArrive` / `Partnerboost` / `Yeahpromos`。
 
 ### 6. 落地页采集与导入（`LandingImportService` / `LandingCollectorController`）
 - 本地工具 `lunalvabeau_site/landing_collector` 采集返利平台落地页，产出 `CashBack/邮箱名/平台/商家.txt`。

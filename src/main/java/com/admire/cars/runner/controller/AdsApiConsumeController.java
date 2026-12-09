@@ -134,8 +134,13 @@ public class AdsApiConsumeController {
         adsNormalPostBack.setSignId(signId);
         adsNormalPostBack.setOrderNo(orderNo);
         adsNormalPostBack.setOrderTime(orderTime);
-        adsNormalPostBack.setOrderAmount(parseBigDecimal(orderAmount,"order_amount"));
-        adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(userCommissionAmount,"user_commission_amount"));
+        adsNormalPostBack.setAffiliateSite("BonusArrive");
+        try {
+            adsNormalPostBack.setOrderAmount(parseBigDecimal(orderAmount,"order_amount"));
+            adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(userCommissionAmount,"user_commission_amount"));
+        } catch (IllegalArgumentException e) {
+            return rejectPostBack(adsNormalPostBack, apiKeyParam, e.getMessage());
+        }
         adsNormalPostBack.setStatus(status);
         // 后台 Global Postback 默认把点击ID放在 web_id/web_id2, 这里兼容常见别名
         // the Global Postback page sends the click id as web_id/web_id2; accept the common aliases too
@@ -144,7 +149,6 @@ public class AdsApiConsumeController {
         adsNormalPostBack.setSubId(resolveSubId(subId, request, "sub_id", "subid", "web_id"));
         adsNormalPostBack.setSubId2(resolveSubId(subId2, request, "sub_id2", "subid2", "sub2id", "web_id2"));
         adsNormalPostBack.setClickTime(clickTime);
-        adsNormalPostBack.setAffiliateSite("BonusArrive");
         return createPostBack(apiKeyParam, adsNormalPostBack);
     }
 
@@ -192,12 +196,16 @@ public class AdsApiConsumeController {
         adsNormalPostBack.setSignId(channelId);
         adsNormalPostBack.setOrderNo(orderId);
         adsNormalPostBack.setOrderTime(orderTime);
-        adsNormalPostBack.setOrderAmount(parseBigDecimal(saleAmount,"sale_amount"));
-        adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(saleComm,"sale_comm"));
+        adsNormalPostBack.setAffiliateSite("Partnerboost");
+        try {
+            adsNormalPostBack.setOrderAmount(parseBigDecimal(saleAmount,"sale_amount"));
+            adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(saleComm,"sale_comm"));
+        } catch (IllegalArgumentException e) {
+            return rejectPostBack(adsNormalPostBack, apiKeyParam, e.getMessage());
+        }
         adsNormalPostBack.setStatus(status);
         adsNormalPostBack.setSubId(uid);
         adsNormalPostBack.setSubId2(uid2);
-        adsNormalPostBack.setAffiliateSite("Partnerboost");
         log.info("postback with Partner boost:{}", adsNormalPostBack);
         return createPostBack(apiKeyParam, adsNormalPostBack);
     }
@@ -216,7 +224,7 @@ public class AdsApiConsumeController {
      * @param uid2
      * @return
      */
-    @PostMapping(value = "/yp/postback")
+    @RequestMapping(value = "/yp/postback", method = {RequestMethod.GET, RequestMethod.POST})
     public ResponseEntity<Map<String, Object>> createByJson(
             @RequestParam(value = "api_key", required = false) String apiKeyParam,
             @RequestParam(value = "Advert_ID", required = false) String advertId,
@@ -236,12 +244,16 @@ public class AdsApiConsumeController {
         adsNormalPostBack.setSignId(id);
         adsNormalPostBack.setOrderNo(orderId);
         adsNormalPostBack.setOrderTime(orderTime);
-        adsNormalPostBack.setOrderAmount(parseBigDecimal(amount,"Amount"));
-        adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(saleComm,"Sale_Commission"));
+        adsNormalPostBack.setAffiliateSite("Yeahpromos");
+        try {
+            adsNormalPostBack.setOrderAmount(parseBigDecimal(amount,"Amount"));
+            adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(saleComm,"Sale_Commission"));
+        } catch (IllegalArgumentException e) {
+            return rejectPostBack(adsNormalPostBack, apiKeyParam, e.getMessage());
+        }
         adsNormalPostBack.setStatus(status);
         adsNormalPostBack.setSubId(uid);
         adsNormalPostBack.setSubId2(uid2);
-        adsNormalPostBack.setAffiliateSite("Yeahpromos");
         log.info("postback with Yeahpromos:{}", adsNormalPostBack);
         return createPostBack(apiKeyParam, adsNormalPostBack);
     }
@@ -285,17 +297,23 @@ public class AdsApiConsumeController {
             Map<String, Object> response = new HashMap<>();
             response.put("success", true);
             response.put("message", "post received.");
-            return ResponseEntity.status(HttpStatus.CREATED).body(response);
+            // 联盟平台(如 PartnerBoost 测试)只认 200, 返回 201 会判失败 / networks treat anything but 200 as a failed postback
+            return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
-            // 校验失败不落库, 打印原因方便排查联盟回调 / validation rejected the postback; log the reason for triage
-            log.warn("POSTBACK_REJECTED site={} orderNo={} apiKeyPresent={} error={}",
-                    adsNormalPostBack.getAffiliateSite(), adsNormalPostBack.getOrderNo(),
-                    StringUtils.hasText(apiKeyParam), e.getMessage());
-            Map<String, Object> response = new HashMap<>();
-            response.put("success", false);
-            response.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+            return rejectPostBack(adsNormalPostBack, apiKeyParam, e.getMessage());
         }
+    }
+
+    // 校验失败不落库, 打印原因方便排查联盟回调 / validation rejected the postback; log the reason for triage
+    private ResponseEntity<Map<String, Object>> rejectPostBack(AdsNormalPostBack adsNormalPostBack,
+                                                               String apiKeyParam, String message) {
+        log.warn("POSTBACK_REJECTED site={} orderNo={} apiKeyPresent={} error={}",
+                adsNormalPostBack.getAffiliateSite(), adsNormalPostBack.getOrderNo(),
+                StringUtils.hasText(apiKeyParam), message);
+        Map<String, Object> response = new HashMap<>();
+        response.put("success", false);
+        response.put("message", message);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
     }
 
     private String resolveApiKey(String apiKeyParam) {

@@ -14,6 +14,10 @@ public class AuthInterceptor implements HandlerInterceptor {
     private static final java.util.Set<String> PUBLIC_POSTBACK_PATHS = java.util.Set.of(
             "/api/postback", "/api/pb/postback", "/api/yp/postback");
 
+    // 没有后台 GET 查询占用的回调路径, GET 回调也放行 / postback paths with no admin GET may also be called via GET
+    private static final java.util.Set<String> PUBLIC_GET_POSTBACK_PATHS = java.util.Set.of(
+            "/api/yp/postback");
+
     private final JwtTokenService tokenService;
 
     public AuthInterceptor(JwtTokenService tokenService) {
@@ -26,10 +30,15 @@ public class AuthInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        // 平台转化回调只认 POST, 不带登录态; 同路径的 GET 是后台查询, 仍要求登录
-        // platform postbacks are POST only; the admin GET on the same path still requires a token
+        // 平台转化回调不带登录态; /api/postback 的 GET 是后台查询, 仍要求登录
+        // platform postbacks carry no token; the admin GET on /api/postback still requires one
         if (HttpMethod.POST.matches(request.getMethod())
                 && PUBLIC_POSTBACK_PATHS.contains(request.getRequestURI())) {
+            return true;
+        }
+        if (HttpMethod.GET.matches(request.getMethod())
+                && request.getRequestURI() != null
+                && PUBLIC_GET_POSTBACK_PATHS.contains(request.getRequestURI())) {
             return true;
         }
 

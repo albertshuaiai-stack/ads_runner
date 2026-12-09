@@ -57,6 +57,15 @@ class AuthInterceptorTest {
     }
 
     @Test
+    void yeahpromosGetPostbackWithoutToken_isAllowed() throws Exception {
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getRequestURI()).thenReturn("/api/yp/postback");
+
+        assertTrue(interceptor.preHandle(request, response, handler));
+        verifyNoInteractions(response);
+    }
+
+    @Test
     void adminGetPostbackWithoutToken_isRejected() throws Exception {
         when(request.getMethod()).thenReturn("GET");
         when(response.getWriter()).thenReturn(new PrintWriter(new StringWriter()));

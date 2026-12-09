@@ -94,8 +94,21 @@ class AdsNormalInfoServiceSubIdTest {
     }
 
     @Test
+    void yeahpromosTag1PlaceholderIsKept() {
+        assertEquals("https://yeahpromos.com/index/index/openurl?track=3f453f3e0d6e7fdc&tag1={subid}&url=&subid={subid}&sub2id={subid}",
+                AdsNormalInfoService.ensureSubIdPlaceholder(
+                        "https://yeahpromos.com/index/index/openurl?track=3f453f3e0d6e7fdc&tag1={subid}&url="));
+    }
+
+    @Test
+    void partnerboostLongTrackUrlWithUidFits() {
+        String track = "https://app.partnerboost.com/track/" + "a".repeat(87) + "?&uid={subid}";
+        assertEquals(track + "&subid={subid}&sub2id={subid}", AdsNormalInfoService.ensureSubIdPlaceholder(track));
+    }
+
+    @Test
     void urlTooLongAfterAppendKeepsOriginal() {
-        String url = "https://www.bonusarrive.com/link?ad=" + "x".repeat(120);
+        String url = "https://www.bonusarrive.com/link?ad=" + "x".repeat(AdsNormalInfoService.AFFILIATE_URL_MAX - 40);
         assertEquals(url, AdsNormalInfoService.ensureSubIdPlaceholder(url));
     }
 }

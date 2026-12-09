@@ -64,7 +64,7 @@ class AdsApiConsumeControllerTest {
         verify(adsNormalPostBackService).create(captor.capture(), eq("api-key"));
         assertEquals(CLICK_ID, captor.getValue().getSubId());
         assertEquals("order-1", captor.getValue().getOrderNo());
-        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        assertEquals(HttpStatus.OK, response.getStatusCode());
         verify(postBackAttributionService).attribute(captor.getValue().getAdsOwner(), "order-1");
     }
 
@@ -80,7 +80,7 @@ class AdsApiConsumeControllerTest {
         ArgumentCaptor<AdsNormalPostBack> captor = ArgumentCaptor.forClass(AdsNormalPostBack.class);
         verify(adsNormalPostBackService).create(captor.capture(), eq("api-key"));
         assertEquals(CLICK_ID, captor.getValue().getSubId());
-        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        assertEquals(HttpStatus.OK, response.getStatusCode());
     }
 
     @Test
@@ -97,7 +97,38 @@ class AdsApiConsumeControllerTest {
         verify(adsNormalPostBackService).create(captor.capture(), eq("api-key"));
         assertEquals(new BigDecimal("27.00"), captor.getValue().getOrderAmount());
         assertEquals(new BigDecimal("1.24"), captor.getValue().getUserCommissionAmount());
-        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+    }
+
+    @Test
+    void partnerboostPostback_returnsOkForPlatformTestPayload() {
+        AdsApiConsumeController controller = new AdsApiConsumeController(userService,
+                adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);
+
+        ResponseEntity<Map<String, Object>> response = controller.createByJson(
+                "api-key", "5966", "pb_xxxx", "11-20%", "TEST_MC_ID", "TEST_MERCHANT_NAME",
+                "TEST_ORDER_ID", "1796801236", "1", "ABCDEF", "-369.73", "41.4", "Pending",
+                CLICK_ID, null);
+
+        ArgumentCaptor<AdsNormalPostBack> captor = ArgumentCaptor.forClass(AdsNormalPostBack.class);
+        verify(adsNormalPostBackService).create(captor.capture(), eq("api-key"));
+        assertEquals("Partnerboost", captor.getValue().getAffiliateSite());
+        assertEquals(new BigDecimal("-369.73"), captor.getValue().getOrderAmount());
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+    }
+
+    @Test
+    void partnerboostPostback_rejectsInvalidAmountWithBadRequest() {
+        AdsApiConsumeController controller = new AdsApiConsumeController(userService,
+                adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);
+
+        ResponseEntity<Map<String, Object>> response = controller.createByJson(
+                "api-key", null, null, null, null, null,
+                "order-bad", null, null, null, "$12.00", null, null, null, null);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("sale_amount must be a valid decimal number", response.getBody().get("message"));
+        verify(adsNormalPostBackService, org.mockito.Mockito.never()).create(any(AdsNormalPostBack.class), anyString());
     }
 
     @Test

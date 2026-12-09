@@ -176,4 +176,7 @@
     <!-- Click ledger keeps link activation / used-up time and frozen link clicks after the shift link is purged -->
     <include file="db/changelog/db.changelog-081-click-track-activation.xml"/>
 
+    <!-- Normal affiliate url widened to 512 for PartnerBoost track urls -->
+    <include file="db/changelog/db.changelog-082-normal-affiliate-url-length.xml"/>
+
 </databaseChangeLog>

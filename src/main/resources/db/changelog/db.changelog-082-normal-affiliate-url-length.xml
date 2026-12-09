@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- PartnerBoost 跟踪长链约 122 字符, 加上 uid/subid/sub2id 占位符超过 128 -->
+    <!-- PartnerBoost track urls are ~122 chars; with the uid/subid/sub2id placeholders they exceed 128 -->
+    <changeSet id="082-normal-affiliate-url-length" author="copilot">
+        <modifyDataType tableName="ADS_NORMAL_INFO" columnName="AFFILITE_URL" newDataType="VARCHAR(512)"/>
+    </changeSet>
+
+</databaseChangeLog>
