@@ -169,6 +169,34 @@ class AdsApiConsumeControllerTest {
     }
 
     @Test
+    void admitadPostback_testButtonWithRawMacrosReturnsOkAndSavesNothing() {
+        AdsApiConsumeController controller = new AdsApiConsumeController(userService,
+                adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);
+
+        ResponseEntity<Map<String, Object>> response = controller.createByAdmitad("api-key",
+                "[[offer_id]]", "[[offer_name]]", "[[action_id]]", "[[order_id]]", null,
+                "[[order_sum]]", "[[payment_sum]]", "[[payment_status]]", "[[subid]]", null, "[[click_time]]", request);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        verify(userService).getEnabledUserByApiKey("api-key");
+        verify(adsNormalPostBackService, org.mockito.Mockito.never()).create(any(AdsNormalPostBack.class), anyString());
+    }
+
+    @Test
+    void admitadPostback_testButtonWithBadApiKeyIsRejected() {
+        AdsApiConsumeController controller = new AdsApiConsumeController(userService,
+                adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);
+        when(userService.getEnabledUserByApiKey("bad")).thenThrow(new IllegalArgumentException("Invalid apiKey"));
+
+        ResponseEntity<Map<String, Object>> response = controller.createByAdmitad("bad",
+                "[[offer_id]]", null, "[[action_id]]", "[[order_id]]", null,
+                "[[order_sum]]", "[[payment_sum]]", null, "[[subid]]", null, null, request);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("Invalid apiKey", response.getBody().get("message"));
+    }
+
+    @Test
     void admitadPostback_rejectsInvalidCommission() {
         AdsApiConsumeController controller = new AdsApiConsumeController(userService,
                 adsApiConsumeService, adsNormalPostBackService, postBackAttributionService, objectMapper);

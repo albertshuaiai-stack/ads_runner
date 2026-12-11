@@ -168,10 +168,211 @@ public class PostBackAttributionService {
     @Transactional(readOnly = true)
     public Map<String, Object> stats(String adsOwnerParam, Long currentUserId) {
         String adsOwner = resolveAdsOwner(adsOwnerParam, currentUserId);
-        List<AdsNormalInfo> tasks = adsOwner == null
+        List<AdsNormalInfo> tasks = loadTasks(adsOwner);
+        Map<String, Object> result = taskStats(adsOwner, tasks, true);
+        // 按天按 offer 明细: 投放了哪些 offer, 每个 offer 的点击/消耗/cashback, 最近 7 天;
+        // 按周: 以今天为终点每 7 天一段, 最近 WEEKLY_WEEKS 段, 每段每个 offer 一行
+        // Per-day per-offer rows for the last 7 days; weekly rows roll them up into 7-day windows ending today
+        LocalDate today = LocalDate.now();
+        List<Map<String, Object>> recentRows = buildDailyRows(adsOwner, tasks, today.minusDays(WEEKLY_WEEKS * 7L - 1));
+        result.put("daily", dailySince(recentRows, today.minusDays(6)));
+        result.put("weekly", buildWeeklyRows(recentRows, today, WEEKLY_WEEKS));
+        return result;
+    }
+
+    // ===== 按需接口: 每个只算自己那块, 列表在后端排序分页, 只返回当前页 + 合计 =====
+    // ===== On-demand endpoints: each computes only its own block; lists are sorted and paged server-side =====
+
+    // 汇总卡片 + 按平台 + 未归因 + 归因自检, 不含任务行和按天/按周 / cards, platforms, unmatched and health only
+    @Transactional(readOnly = true)
+    public Map<String, Object> statsSummary(String adsOwnerParam, Long currentUserId) {
+        String adsOwner = resolveAdsOwner(adsOwnerParam, currentUserId);
+        Map<String, Object> result = taskStats(adsOwner, loadTasks(adsOwner), true);
+        result.remove("tasks");
+        return result;
+    }
+
+    // By Normal Task 表: 一页任务行 / one page of per-task rows
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> statsTasks(String adsOwnerParam, Long currentUserId,
+                                          String sortBy, String sortDir, int page, int size) {
+        String adsOwner = resolveAdsOwner(adsOwnerParam, currentUserId);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) taskStats(adsOwner, loadTasks(adsOwner), false).get("tasks");
+        return StatsRowPager.page(rows, sortBy, sortDir, page, size, (row, key) -> "offerId".equals(key)
+                ? (row.get("offerId") != null ? row.get("offerId") : row.get("advertiserId"))
+                : row.get(key));
+    }
+
+    // 按天明细: 最近 7 天里选一天 (默认最新一天), 该天每个 offer 一行, 分页 + 当天合计
+    // By day: one of the last 7 days (newest by default), one row per offer, paged, with the day's totals
+    @Transactional(readOnly = true)
+    public Map<String, Object> statsDaily(String adsOwnerParam, Long currentUserId, String date,
+                                          String sortBy, String sortDir, int page, int size) {
+        String adsOwner = resolveAdsOwner(adsOwnerParam, currentUserId);
+        LocalDate from = LocalDate.now().minusDays(6);
+        List<Map<String, Object>> rows = buildDailyRows(adsOwner, loadTasks(adsOwner), from);
+        TreeSet<String> days = new TreeSet<>();
+        rows.forEach(row -> days.add((String) row.get("date")));
+        String selected = date != null && days.contains(date) ? date : (days.isEmpty() ? null : days.last());
+        List<Map<String, Object>> ofDay = rows.stream().filter(row -> row.get("date").equals(selected)).toList();
+        Map<String, Object> result = StatsRowPager.page(ofDay, sortBy, sortDir, page, size);
+        result.put("days", new ArrayList<>(days));
+        result.put("date", selected);
+        result.put("totals", sumOfferRows(ofDay));
+        return result;
+    }
+
+    // Click 页签按天: 最近 7 天每天的广告合计, 最多 7 行 / Click tab by day: ad totals per day, at most 7 rows
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> statsDayTotals(String adsOwnerParam, Long currentUserId) {
+        String adsOwner = resolveAdsOwner(adsOwnerParam, currentUserId);
+        List<Map<String, Object>> rows = buildDailyRows(adsOwner, loadTasks(adsOwner), LocalDate.now().minusDays(6));
+        Map<String, List<Map<String, Object>>> byDay = new TreeMap<>();
+        rows.forEach(row -> byDay.computeIfAbsent((String) row.get("date"), k -> new ArrayList<>()).add(row));
+        List<Map<String, Object>> result = new ArrayList<>();
+        byDay.forEach((day, rowsOfDay) -> {
+            Map<String, Object> totals = sumOfferRows(rowsOfDay);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("date", day);
+            item.put("impressions", totals.get("impressions"));
+            item.put("adClicks", totals.get("adClicks"));
+            item.put("adCostUsd", totals.get("adCostUsd"));
+            result.add(item);
+        });
+        return result;
+    }
+
+    // 按周: 最近 WEEKLY_WEEKS 段的每周合计 (最多 8 行, 可排序) + 选中周每个 offer 一行 (分页 + 合计)
+    // By week: per-week totals (at most 8 rows, sortable) plus one page of the selected week's offer rows with totals
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> statsWeekly(String adsOwnerParam, Long currentUserId, String weekFrom,
+                                           String weekSortBy, String weekSortDir,
+                                           String sortBy, String sortDir, int page, int size) {
+        String adsOwner = resolveAdsOwner(adsOwnerParam, currentUserId);
+        LocalDate today = LocalDate.now();
+        List<Map<String, Object>> dailyRows = buildDailyRows(adsOwner, loadTasks(adsOwner),
+                today.minusDays(WEEKLY_WEEKS * 7L - 1));
+        Map<String, Object> weekly = buildWeeklyRows(dailyRows, today, WEEKLY_WEEKS);
+        List<Map<String, Object>> weeks = (List<Map<String, Object>>) weekly.get("weeks");
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) weekly.get("rows");
+        // buildWeeklyRows 的周是旧到新, 这里转成新到旧, 默认选最新一周 / weeks come oldest first; list newest first
+        List<Map<String, Object>> newestFirst = new ArrayList<>(weeks);
+        java.util.Collections.reverse(newestFirst);
+        weeks = newestFirst;
+        List<Map<String, Object>> weekTotals = new ArrayList<>();
+        for (Map<String, Object> week : weeks) {
+            List<Map<String, Object>> ofWeek = rows.stream().filter(row -> row.get("weekFrom").equals(week.get("weekFrom"))).toList();
+            Map<String, Object> item = new LinkedHashMap<>(week);
+            item.putAll(sumOfferRows(ofWeek));
+            item.put("offers", ofWeek.stream()
+                    .filter(row -> toLong(row.get("adClicks")) > 0 || ((BigDecimal) row.get("adCostUsd")).signum() > 0)
+                    .count());
+            weekTotals.add(item);
+        }
+        String selected = weeks.stream().map(week -> (String) week.get("weekFrom"))
+                .filter(value -> value.equals(weekFrom)).findFirst()
+                .orElse(weeks.isEmpty() ? null : (String) weeks.get(0).get("weekFrom"));
+        List<Map<String, Object>> ofSelected = rows.stream().filter(row -> row.get("weekFrom").equals(selected)).toList();
+        Map<String, Object> result = StatsRowPager.page(ofSelected, sortBy, sortDir, page, size);
+        result.put("weeks", StatsRowPager.page(weekTotals, weekSortBy, weekSortDir, 0, StatsRowPager.MAX_PAGE_SIZE).get("content"));
+        result.put("weekFrom", selected);
+        result.put("totals", sumOfferRows(ofSelected));
+        return result;
+    }
+
+    // Click 页签列表: 后端筛选平台/品牌、算合计、排序分页 / Click tab list: filter, totals, sort and page on the server
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> clickSummaryPage(String adsOwnerParam, Long currentUserId, String platformName,
+                                                String campainName, boolean onlyClicked,
+                                                String sortBy, String sortDir, int page, int size) {
+        Map<String, Object> summary = clickSummary(adsOwnerParam, currentUserId, 500);
+        List<Map<String, Object>> all = (List<Map<String, Object>>) summary.remove("clicks");
+        List<Map<String, Object>> filtered = all.stream()
+                .filter(row -> !StringUtils.hasText(platformName) || platformName.equals(row.get("platformName")))
+                .filter(row -> !StringUtils.hasText(campainName) || campainName.equals(row.get("campainName")))
+                .toList();
+        // 广告累计点击是 campaign 级, 每个任务只算一次 / campaign lifetime clicks count once per task
+        Map<Object, Long> clicksByTask = new LinkedHashMap<>();
+        long clickedLinks = 0L;
+        long linkClicks = 0L;
+        long orders = 0L;
+        BigDecimal gmv = BigDecimal.ZERO;
+        BigDecimal commission = BigDecimal.ZERO;
+        for (Map<String, Object> row : filtered) {
+            Object taskKey = row.get("normalAdsId") == null ? "__none__" : row.get("normalAdsId");
+            clicksByTask.putIfAbsent(taskKey, toLong(row.get("campaignClicks")));
+            long clicks = toLong(row.get("linkClicks"));
+            clickedLinks += clicks > 0 ? 1 : 0;
+            linkClicks += clicks;
+            orders += toLong(row.get("orderCount"));
+            gmv = gmv.add(toDecimal(row.get("orderAmount")));
+            commission = commission.add(toDecimal(row.get("commission")));
+        }
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("links", filtered.size());
+        totals.put("activeTasks", clicksByTask.values().stream().filter(value -> value > 0).count());
+        totals.put("adClicks", clicksByTask.values().stream().mapToLong(Long::longValue).sum());
+        totals.put("clickedLinks", clickedLinks);
+        totals.put("linkClicks", linkClicks);
+        totals.put("orders", orders);
+        totals.put("gmv", gmv);
+        totals.put("commission", commission);
+        List<Map<String, Object>> visible = onlyClicked
+                ? filtered.stream().filter(row -> toLong(row.get("linkClicks")) > 0).toList()
+                : filtered;
+        String key = !StringUtils.hasText(sortBy) || "created".equals(sortBy) ? "createDate" : sortBy;
+        summary.putAll(StatsRowPager.page(visible, key, StringUtils.hasText(sortDir) ? sortDir : "desc", page, size));
+        summary.put("totals", totals);
+        return summary;
+    }
+
+    // 投入产出合计; 利润/ROAS 由合计重算, 不能直接累加 / totals; profit and ROAS are recomputed from the sums
+    static Map<String, Object> sumOfferRows(List<Map<String, Object>> rows) {
+        long impressions = 0L;
+        long adClicks = 0L;
+        long orderCount = 0L;
+        BigDecimal adCostUsd = BigDecimal.ZERO;
+        BigDecimal orderAmount = BigDecimal.ZERO;
+        BigDecimal commission = BigDecimal.ZERO;
+        for (Map<String, Object> row : rows) {
+            impressions += toLong(row.get("impressions"));
+            adClicks += toLong(row.get("adClicks"));
+            orderCount += toLong(row.get("orderCount"));
+            adCostUsd = adCostUsd.add(toDecimal(row.get("adCostUsd")));
+            orderAmount = orderAmount.add(toDecimal(row.get("orderAmount")));
+            commission = commission.add(toDecimal(row.get("commission")));
+        }
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("impressions", impressions);
+        totals.put("adClicks", adClicks);
+        totals.put("adCostUsd", adCostUsd);
+        totals.put("orderCount", orderCount);
+        totals.put("orderAmount", orderAmount);
+        totals.put("commission", commission);
+        totals.put("profitUsd", commission.subtract(adCostUsd));
+        totals.put("roas", ratio(commission, adCostUsd));
+        return totals;
+    }
+
+    private static BigDecimal toDecimal(Object value) {
+        if (value == null) {
+            return BigDecimal.ZERO;
+        }
+        return value instanceof BigDecimal decimal ? decimal : new BigDecimal(value.toString());
+    }
+
+    private List<AdsNormalInfo> loadTasks(String adsOwner) {
+        return adsOwner == null
                 ? adsNormalInfoRepository.findAllByOrderByIdDesc()
                 : adsNormalInfoRepository.findByAdsOwnerOrderByIdDesc(adsOwner);
+    }
 
+    // withGlobal=false 只算按任务的行 (By Normal Task 分页用), true 再加汇总卡片/按平台/未归因/归因自检
+    // withGlobal=false computes only the per-task rows (paged By Normal Task); true adds cards, platforms, unmatched, health
+    private Map<String, Object> taskStats(String adsOwner, List<AdsNormalInfo> tasks, boolean withGlobal) {
         Map<Long, Object[]> clickAgg = new HashMap<>();
         for (Object[] row : clickTrackRepository.aggregateByOwner(adsOwner)) {
             if (row[0] != null) {
@@ -274,6 +475,11 @@ public class PostBackAttributionService {
             totalAmount = totalAmount.add(amount);
             totalCommission = totalCommission.add(commission);
         }
+        if (!withGlobal) {
+            Map<String, Object> taskOnly = new LinkedHashMap<>();
+            taskOnly.put("tasks", rows);
+            return taskOnly;
+        }
 
         // 台账花费: 当前任务对应的 + 曾绑定过 Normal 任务但任务已删除的; 从未对应过 Normal 任务的(如 Matrix)不计入
         // Ledger totals: campaigns of current tasks plus campaigns whose normal task was deleted; never-bound ones are excluded
@@ -373,14 +579,6 @@ public class PostBackAttributionService {
         }
         result.put("byPlatform", byPlatform);
         result.put("platforms", new ArrayList<>(platformNames));
-
-        // 按天按 offer 明细: 投放了哪些 offer, 每个 offer 的点击/消耗/cashback, 最近 7 天;
-        // 按周: 以今天为终点每 7 天一段, 最近 WEEKLY_WEEKS 段, 每段每个 offer 一行
-        // Per-day per-offer rows for the last 7 days; weekly rows roll them up into 7-day windows ending today
-        LocalDate today = LocalDate.now();
-        List<Map<String, Object>> recentRows = buildDailyRows(adsOwner, tasks, today.minusDays(WEEKLY_WEEKS * 7L - 1));
-        result.put("daily", dailySince(recentRows, today.minusDays(6)));
-        result.put("weekly", buildWeeklyRows(recentRows, today, WEEKLY_WEEKS));
 
         // 归因链路自检, 直接定位卡在哪一环 / attribution health check
         Map<String, Object> health = new LinkedHashMap<>();

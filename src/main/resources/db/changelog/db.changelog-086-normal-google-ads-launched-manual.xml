@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- TRUE 表示 GOOGLE_ADS_LAUNCHED 是手动强制设置的, 上报不再自动改它 / TRUE means the flag was forced by hand and reports leave it alone -->
+    <changeSet id="normal-ads-086-add-google-ads-launched-manual" author="copilot">
+        <addColumn tableName="ADS_NORMAL_INFO">
+            <column name="GOOGLE_ADS_LAUNCHED_MANUAL" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

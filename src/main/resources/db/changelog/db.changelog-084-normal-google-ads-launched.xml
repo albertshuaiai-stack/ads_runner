@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- 是否已在 Google Ads 投放过: 同名 campaign 的上报出现过曝光/点击/花费, 置为 TRUE 后不再回退 -->
+    <!-- Whether the campaign has run in Google Ads: set once a report shows impressions, clicks or cost; never reset -->
+    <changeSet id="normal-ads-084-add-google-ads-launched" author="copilot">
+        <addColumn tableName="ADS_NORMAL_INFO">
+            <column name="GOOGLE_ADS_LAUNCHED" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+
+    <!-- 历史任务按已有上报数据回填 / backfill existing tasks from the reports already stored -->
+    <changeSet id="normal-ads-084-backfill-google-ads-launched" author="copilot">
+        <sql>
+            UPDATE ADS_NORMAL_INFO SET GOOGLE_ADS_LAUNCHED = TRUE
+            WHERE COALESCE(LAST_REPORT_CLICKS, 0) > 0
+               OR COALESCE(LAST_REPORT_COST, 0) > 0
+               OR EXISTS (SELECT 1 FROM ADS_CAMPAIGN_COST c
+                          WHERE c.ADS_OWNER = ADS_NORMAL_INFO.ADS_OWNER
+                            AND c.CAMPAIGN_NAME = ADS_NORMAL_INFO.CAMPAIN_NAME
+                            AND c.LIFETIME_COST > 0)
+               OR EXISTS (SELECT 1 FROM ADS_DAILY_STAT s
+                          WHERE s.ADS_OWNER = ADS_NORMAL_INFO.ADS_OWNER
+                            AND s.CAMPAIGN_NAME = ADS_NORMAL_INFO.CAMPAIN_NAME
+                            AND (COALESCE(s.IMPRESSIONS, 0) > 0 OR COALESCE(s.CLICKS, 0) > 0 OR COALESCE(s.COST, 0) > 0))
+               OR EXISTS (SELECT 1 FROM ADS_CAMPAIGN_SNAPSHOT p
+                          WHERE p.ADS_OWNER = ADS_NORMAL_INFO.ADS_OWNER
+                            AND p.CAMPAIGN_NAME = ADS_NORMAL_INFO.CAMPAIN_NAME
+                            AND p.FIRST_SPEND_DATE IS NOT NULL)
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

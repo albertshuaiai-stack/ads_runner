@@ -17,4 +17,6 @@ public interface AdsCampaignSnapshotRepository extends JpaRepository<AdsCampaign
             where (:adsOwner is null or s.adsOwner = :adsOwner)
             """)
     List<AdsCampaignSnapshot> findByOwner(@Param("adsOwner") String adsOwner);
+
+    boolean existsByAdsOwnerAndCampaignNameAndFirstSpendDateIsNotNull(String adsOwner, String campaignName);
 }

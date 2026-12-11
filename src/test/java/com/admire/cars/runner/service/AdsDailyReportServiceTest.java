@@ -38,12 +38,14 @@ class AdsDailyReportServiceTest {
     private AdsCampaignSnapshotRepository snapshotRepository;
     @Mock
     private AdsSearchTermStatRepository searchTermRepository;
+    @Mock
+    private NormalLaunchService launchService;
 
     private AdsDailyReportService service;
 
     @BeforeEach
     void setUp() {
-        service = new AdsDailyReportService(userService, dailyStatRepository, snapshotRepository, searchTermRepository);
+        service = new AdsDailyReportService(userService, dailyStatRepository, snapshotRepository, searchTermRepository, launchService);
         User user = new User();
         user.setUserPhoneNumber("13800000000");
         when(userService.getEnabledUserByApiKey("key")).thenReturn(user);
@@ -126,5 +128,22 @@ class AdsDailyReportServiceTest {
         ArgumentCaptor<Iterable<AdsCampaignSnapshot>> captor = ArgumentCaptor.forClass(Iterable.class);
         verify(snapshotRepository).saveAll(captor.capture());
         assertSame(brand, captor.getValue().iterator().next());
+    }
+
+    @Test
+    void marksCampaignsWithActivityOrFirstSpendAsLaunched() {
+        AdsDailyReportService.DailyReportRequest request = new AdsDailyReportService.DailyReportRequest(
+                "USD", "2026-11-13", null,
+                List.of(
+                        new AdsDailyReportService.DailyRow("served", "2026-11-12", "SEARCH", 12L, 0L, BigDecimal.ZERO),
+                        new AdsDailyReportService.DailyRow("idle", "2026-11-12", "SEARCH", 0L, 0L, BigDecimal.ZERO)),
+                null,
+                List.of(new AdsDailyReportService.FirstSpendRow("spent", "2026-11-01")));
+
+        service.ingest("key", request);
+
+        verify(launchService).markLaunched("13800000000", "served", "daily-report");
+        verify(launchService).markLaunched("13800000000", "spent", "daily-report");
+        verify(launchService, org.mockito.Mockito.never()).markLaunched("13800000000", "idle", "daily-report");
     }
 }

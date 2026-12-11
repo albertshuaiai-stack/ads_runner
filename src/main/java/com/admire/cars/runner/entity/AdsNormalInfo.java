@@ -91,6 +91,29 @@ public class AdsNormalInfo {
     @Column(name = "COST_CURRENCY", length = 8)
     private String costCurrency;
 
+    // 所有平台整体排名 (final_top300 Final Rank) / overall rank across all platforms
+    @Column(name = "OVERALL_RANK")
+    private Integer overallRank;
+
+    // 本平台排名 (该平台 top300 的 Rank) / rank in the task platform's own top300
+    @Column(name = "PLATFORM_RANK")
+    private Integer platformRank;
+
+    @Column(name = "RANK_UPDATE_DATE")
+    private LocalDateTime rankUpdateDate;
+
+    // Google Ads 上报出现过曝光/点击/花费即为 true, 不回退 / true once a report shows impressions, clicks or cost; never reset
+    @Column(name = "GOOGLE_ADS_LAUNCHED", nullable = false)
+    private Boolean googleAdsLaunched = Boolean.FALSE;
+
+    // true = 手动强制设置, 上报不再自动改 / forced by hand, reports no longer change the flag
+    @Column(name = "GOOGLE_ADS_LAUNCHED_MANUAL", nullable = false)
+    private Boolean googleAdsLaunchedManual = Boolean.FALSE;
+
+    // 只在请求里用: AUTO(按上报判断) / YES / NO(强制); 为空表示不改 / request only: AUTO, YES or NO; empty leaves it unchanged
+    @Transient
+    private String googleAdsLaunchedMode;
+
     @Column(name = "CREATE_DATE", nullable = false)
     private LocalDateTime createDate;
 
@@ -135,6 +158,12 @@ public class AdsNormalInfo {
         createDate = LocalDateTime.now();
         if (status == null || status.isBlank()) {
             status = "RUNNING";
+        }
+        if (googleAdsLaunched == null) {
+            googleAdsLaunched = Boolean.FALSE;
+        }
+        if (googleAdsLaunchedManual == null) {
+            googleAdsLaunchedManual = Boolean.FALSE;
         }
     }
 

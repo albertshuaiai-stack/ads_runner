@@ -40,15 +40,18 @@ public class AdsDailyReportService {
     private final AdsDailyStatRepository dailyStatRepository;
     private final AdsCampaignSnapshotRepository snapshotRepository;
     private final AdsSearchTermStatRepository searchTermRepository;
+    private final NormalLaunchService normalLaunchService;
 
     public AdsDailyReportService(UserService userService,
                                  AdsDailyStatRepository dailyStatRepository,
                                  AdsCampaignSnapshotRepository snapshotRepository,
-                                 AdsSearchTermStatRepository searchTermRepository) {
+                                 AdsSearchTermStatRepository searchTermRepository,
+                                 NormalLaunchService normalLaunchService) {
         this.userService = userService;
         this.dailyStatRepository = dailyStatRepository;
         this.snapshotRepository = snapshotRepository;
         this.searchTermRepository = searchTermRepository;
+        this.normalLaunchService = normalLaunchService;
     }
 
     public record CampaignSetting(String name, Boolean googleSearch, Boolean searchPartners, Boolean displayNetwork,
@@ -91,9 +94,32 @@ public class AdsDailyReportService {
         int firstSpend = saveFirstSpend(adsOwner, reportDate, request.firstSpend());
         int daily = saveDaily(adsOwner, currency, reportDate, request.daily());
         int terms = saveSearchTerms(adsOwner, reportDate, request.searchTerms());
+        markLaunched(adsOwner, request);
         log.info("DAILY_REPORT_SAVED owner={} reportDate={} currency={} campaigns={} firstSpend={} dailyRows={} searchTerms={}",
                 adsOwner, reportDate, currency, campaigns, firstSpend, daily, terms);
         return new IngestResult(campaigns, daily, terms);
+    }
+
+    // 有曝光/点击/花费的天, 或有首次花费日期的 campaign, 都算已在 Google Ads 投放过
+    // A day with impressions, clicks or cost, or a first-spend date, means the campaign has run in Google Ads
+    private void markLaunched(String adsOwner, DailyReportRequest request) {
+        Set<String> names = new LinkedHashSet<>();
+        for (DailyRow row : request.daily() == null ? List.<DailyRow>of() : request.daily()) {
+            String name = campaignName(row == null ? null : row.name());
+            if (name != null && (nonNegative(row.impressions()) > 0 || nonNegative(row.clicks()) > 0
+                    || (row.cost() != null && row.cost().signum() > 0))) {
+                names.add(name);
+            }
+        }
+        for (FirstSpendRow row : request.firstSpend() == null ? List.<FirstSpendRow>of() : request.firstSpend()) {
+            String name = campaignName(row == null ? null : row.name());
+            if (name != null && parseDate(row.date()) != null) {
+                names.add(name);
+            }
+        }
+        for (String name : names) {
+            normalLaunchService.markLaunched(adsOwner, name, "daily-report");
+        }
     }
 
     private int saveSnapshots(String adsOwner, String currency, LocalDate reportDate, List<CampaignSetting> rows) {

@@ -26,7 +26,9 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -444,5 +446,66 @@ class PostBackAttributionServiceTest {
         assertEquals("560038", rows.get(0).get("offerId"));
         assertEquals(2L, result.get("ordersWithClickId"));
         assertEquals(1L, result.get("ordersWithoutClickId"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void clickSummaryPage_filtersTotalsAndReturnsOnlyTheRequestedPage() {
+        List<AdsClickTrack> recent = new java.util.ArrayList<>();
+        for (long id = 1; id <= 5; id++) {
+            AdsClickTrack track = new AdsClickTrack();
+            track.setId(id);
+            track.setClickId("c" + id);
+            track.setAdsOwner(OWNER);
+            track.setNormalAdsId(id <= 3 ? 10L : 20L);
+            track.setPlatformName(id <= 3 ? "BonusArrive" : "Yeahpromos");
+            track.setCampainName(id <= 3 ? "Eufy" : "Lisa");
+            track.setLinkClicks(id % 2);
+            track.setCreateDate(java.time.LocalDateTime.of(2026, 12, 1, 0, 0).plusHours(id));
+            recent.add(track);
+        }
+        when(clickTrackRepository.findRecent(eq(OWNER), any())).thenReturn(recent);
+        when(postBackRepository.aggregateByClickId(OWNER)).thenReturn(
+                List.<Object[]>of(new Object[]{"c3", 1L, new BigDecimal("20"), new BigDecimal("2")}));
+
+        Map<String, Object> result = service.clickSummaryPage(OWNER, null, "BonusArrive", null, false,
+                "created", "desc", 1, 2);
+
+        List<Map<String, Object>> content = (List<Map<String, Object>>) result.get("content");
+        assertEquals(1, content.size());
+        assertEquals("c1", content.get(0).get("clickId"));
+        assertEquals(3, result.get("totalElements"));
+        assertEquals(2, result.get("totalPages"));
+        assertEquals(null, result.get("clicks"));
+        Map<String, Object> totals = (Map<String, Object>) result.get("totals");
+        assertEquals(3, totals.get("links"));
+        assertEquals(2L, totals.get("clickedLinks"));
+        assertEquals(1L, totals.get("orders"));
+
+        Map<String, Object> clicked = service.clickSummaryPage(OWNER, null, null, null, true, "orderCount", "desc", 0, 20);
+        List<Map<String, Object>> clickedRows = (List<Map<String, Object>>) clicked.get("content");
+        assertEquals(3, clickedRows.size());
+        assertEquals("c3", clickedRows.get(0).get("clickId"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void statsRowPager_sortsWithEmptyValuesLastAndClampsThePage() {
+        List<Map<String, Object>> rows = new java.util.ArrayList<>();
+        rows.add(new java.util.HashMap<>(Map.of("name", "b", "roas", new BigDecimal("1.5"))));
+        java.util.HashMap<String, Object> empty = new java.util.HashMap<>();
+        empty.put("name", "a");
+        empty.put("roas", null);
+        rows.add(empty);
+        rows.add(new java.util.HashMap<>(Map.of("name", "c", "roas", new BigDecimal("0.2"))));
+
+        Map<String, Object> asc = StatsRowPager.page(rows, "roas", "asc", 0, 10);
+        Map<String, Object> desc = StatsRowPager.page(rows, "roas", "desc", 0, 10);
+        Map<String, Object> beyond = StatsRowPager.page(rows, "name", "asc", 9, 2);
+
+        assertEquals(List.of("c", "b", "a"), ((List<Map<String, Object>>) asc.get("content")).stream().map(r -> r.get("name")).toList());
+        assertEquals(List.of("b", "c", "a"), ((List<Map<String, Object>>) desc.get("content")).stream().map(r -> r.get("name")).toList());
+        assertEquals(1, beyond.get("number"));
+        assertEquals(List.of("c"), ((List<Map<String, Object>>) beyond.get("content")).stream().map(r -> r.get("name")).toList());
     }
 }

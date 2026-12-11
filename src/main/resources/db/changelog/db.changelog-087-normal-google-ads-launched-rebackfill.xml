@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- 自动任务整行写回曾把投放标记覆盖回 FALSE, 修复后按上报重新回填一次; 手动强制设置的不动
+         The auto job's full-row save reset the launched flag to FALSE; after the fix re-derive it once, manual ones untouched -->
+    <changeSet id="normal-ads-087-rebackfill-google-ads-launched" author="copilot">
+        <sql>
+            UPDATE ADS_NORMAL_INFO SET GOOGLE_ADS_LAUNCHED = TRUE
+            WHERE GOOGLE_ADS_LAUNCHED = FALSE AND GOOGLE_ADS_LAUNCHED_MANUAL = FALSE
+              AND (COALESCE(LAST_REPORT_CLICKS, 0) > 0
+               OR COALESCE(LAST_REPORT_COST, 0) > 0
+               OR EXISTS (SELECT 1 FROM ADS_CAMPAIGN_COST c
+                          WHERE c.ADS_OWNER = ADS_NORMAL_INFO.ADS_OWNER
+                            AND c.CAMPAIGN_NAME = ADS_NORMAL_INFO.CAMPAIN_NAME
+                            AND c.LIFETIME_COST > 0)
+               OR EXISTS (SELECT 1 FROM ADS_DAILY_STAT s
+                          WHERE s.ADS_OWNER = ADS_NORMAL_INFO.ADS_OWNER
+                            AND s.CAMPAIGN_NAME = ADS_NORMAL_INFO.CAMPAIN_NAME
+                            AND (COALESCE(s.IMPRESSIONS, 0) > 0 OR COALESCE(s.CLICKS, 0) > 0 OR COALESCE(s.COST, 0) > 0))
+               OR EXISTS (SELECT 1 FROM ADS_CAMPAIGN_SNAPSHOT p
+                          WHERE p.ADS_OWNER = ADS_NORMAL_INFO.ADS_OWNER
+                            AND p.CAMPAIGN_NAME = ADS_NORMAL_INFO.CAMPAIN_NAME
+                            AND p.FIRST_SPEND_DATE IS NOT NULL))
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

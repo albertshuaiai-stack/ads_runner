@@ -36,6 +36,7 @@ public class TrackReportService {
     private final AdsNormalInfoRepository adsNormalInfoRepository;
     private final AdsCampaignCostService campaignCostService;
     private final AdsClickTrackService clickTrackService;
+    private final NormalLaunchService normalLaunchService;
 
     public TrackReportService(UserService userService,
                               ShiftLinkRepository shiftLinkRepository,
@@ -43,7 +44,8 @@ public class TrackReportService {
                               NormalShiftLinkQuotaService normalQuotaService,
                               AdsNormalInfoRepository adsNormalInfoRepository,
                               AdsCampaignCostService campaignCostService,
-                              AdsClickTrackService clickTrackService) {
+                              AdsClickTrackService clickTrackService,
+                              NormalLaunchService normalLaunchService) {
         this.userService = userService;
         this.shiftLinkRepository = shiftLinkRepository;
         this.rotationHelper = rotationHelper;
@@ -51,6 +53,7 @@ public class TrackReportService {
         this.adsNormalInfoRepository = adsNormalInfoRepository;
         this.campaignCostService = campaignCostService;
         this.clickTrackService = clickTrackService;
+        this.normalLaunchService = normalLaunchService;
     }
 
     @Transactional
@@ -76,6 +79,7 @@ public class TrackReportService {
                 // 暂停的广告只记花费, 不参与换链和额度, 避免与同名在投广告的点击数混淆
                 // paused campaigns only update the cost ledger; their clicks must not drive rotation or quota
                 recordCost(adsOwner, row, campaignName, false);
+                markLaunchedIfServed(adsOwner, campaignName, clicks, row.cost());
                 continue;
             }
             boolean matrixChanged = redistribute(adsOwner, campaignName, clicks, MATRIX_ADS_TYPE);
@@ -83,11 +87,19 @@ public class TrackReportService {
             // 累计点击增量换算成当天 Normal 生成额度 / turn the click delta into today's normal allowance
             normalQuotaService.recordClicks(adsOwner, campaignName, clicks);
             recordCost(adsOwner, row, campaignName, true);
+            markLaunchedIfServed(adsOwner, campaignName, clicks, row.cost());
             if (matrixChanged || normalChanged) {
                 updatedCampaigns++;
             }
         }
         return updatedCampaigns;
+    }
+
+    // 累计点击或花费大于 0 说明已在 Google Ads 投放过; 暂停的也算 / lifetime clicks or cost above zero means it has run, paused included
+    private void markLaunchedIfServed(String adsOwner, String campaignName, long clicks, BigDecimal cost) {
+        if (clicks > 0 || (cost != null && cost.signum() > 0)) {
+            normalLaunchService.markLaunched(adsOwner, campaignName, "track-report");
+        }
     }
 
     // 旧脚本不带状态, 视为在投 / rows from old scripts carry no status and are treated as enabled

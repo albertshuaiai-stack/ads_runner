@@ -104,7 +104,9 @@ public class NormalAdsAutoTaskJob extends AdsAutoTaskJob {
             log.error("NORMAL_AUTO_TASK_EXCEPTION adsId={} campaign={} error={}",
                     adsId, adsNormalInfo.getCampainName(), e.getMessage(), e);
         }
-        adsNormalInfoRepository.save(adsNormalInfo);
+        adsNormalInfoRepository.updateRunCounters(adsNormalInfo.getId(), adsNormalInfo.getSuccessCount(),
+                adsNormalInfo.getFailedCount(), adsNormalInfo.getLastSuccessDate(), adsNormalInfo.getCountDate(),
+                LocalDateTime.now());
     }
 
 

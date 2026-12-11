@@ -26,6 +26,7 @@ Spring Boot 3 + Java 17，包根 `com.admire.cars.runner`。部署形态：Windo
 
 ### 2. 自动任务（Quartz）
 - `NormalAdsAutoTaskJob` / `MatrixAdsAutoTaskJob`：每 N 分钟（任务配置 intervalTime）走代理访问联盟链接，跟完跳转拿到最终 URL 存为新 ShiftLink，同时 `AdsClickTrackService.recordIssued` 落点击 ID 台账（subid=clickId，UUID）。
+- **Normal 自动任务结束时只写自己的计数列**（`AdsNormalInfoRepository.updateRunCounters`：成功/失败次数、最近成功时间、计数日期），不能整行 `save`。任务读完记录后要走代理请求十几秒，整行写回会把这期间别处写入的 `GOOGLE_ADS_LAUNCHED`、排名、`LAST_REPORT_CLICKS/COST`、`DAILY_ALLOWANCE` 覆盖回旧值（EufyUS / TaskrabbitNorthAmerica 投放标记一直是 No 的教训，changelog 087 重新回填）。任务里新增要写的字段也走定向 update。
 - **任务执行前会读数据库状态，非 RUNNING 直接跳过**（`*_AUTO_TASK_PAUSED_SKIP`）——历史 bug：暂停任务后 Quartz 触发器残留导致继续生成，此为兜底，不要删。
 - Normal 每日生成额度 `NormalShiftLinkQuotaService`：每天 base（`shift-link.normal.daily-limit.base`=20）+ 每次点击增量 × multiplier（=25）；Matrix 每日上限 `shift-link.matrix.daily-limit`=24。
 - `HousekeepingJob`：每天 04:00 UTC（北京 12:00）清理——Normal 链超 24h 全删、Matrix 链当日前的删、shift_link_log 7 天、ads_task_log 1 天。**注意与 24h 滚动窗口的交互**：最新优先换链正是为了配合这个清理（旧链永远轮不到）。
@@ -43,14 +44,18 @@ Spring Boot 3 + Java 17，包根 `com.admire.cars.runner`。部署形态：Windo
   - 广告花费：脚本上报的 `cost`（账户币种累计值）写入花费台账 `ADS_CAMPAIGN_COST`（`AdsCampaignCostService`，按 Google Ads campaign id 一行，旧脚本无 id 时按名称 `NAME:` 一行），**与 Normal 任务生命周期解耦**：删任务、在 Google Ads 删除/同名重建广告后历史投入都保留。任务花费 = 同名台账行之和；总花费 = 当前任务的台账 + 曾绑定过 Normal 任务（`NORMAL_ADS_ID` 非空）但任务已删除的台账，从未绑定的（如 Matrix）不计。用 `EXCHANGE_RATE` 最新汇率折 USD；佣金按 USD 口径；ROAS=佣金÷花费。`ADS_NORMAL_INFO.LAST_REPORT_COST` 仅保留为兼容/台账缺失时的回退。
   - 暂停（PAUSED）的广告新脚本也上报，但只记花费，不参与换链和额度（避免和同名在投广告的点击混淆）。
   - 按天/按周明细：`buildDailyRows` 一次算出最近 `WEEKLY_WEEKS`(8)×7 天的每天每 offer 行（广告数据来自 `ADS_DAILY_STAT`，订单按 order_time 归一化日期），`daily` 只取最近 7 天，`weekly` 由 `buildWeeklyRows` 按以今天为终点的 7 天窗口合并（同任务按 normalAdsId，否则按 campaignName）。
+  - **页面按需接口**（前端只请求当前页，`StatsRowPager` 在后端排序分页，空值总排最后）：`/stats/summary`（卡片/按平台/未归因/归因自检，不算任务行和按天）、`/stats/tasks`、`/stats/daily?date=`、`/stats/day-totals`、`/stats/weekly?weekFrom=&weekSortBy=`、`/click-summary/page`（平台/品牌/只看有点击 的筛选和合计都在后端）。`stats()` 拆成 `taskStats(owner, tasks, withGlobal)` + 按天/按周，按需接口只调用自己需要的部分。旧的全量 `/stats` 只给 `pull_test_results.js` 用。
   - **统计接口统一约定**：凡是按 offer/任务分行的统计行（tasks[]、daily/weekly rows、clickSummary、订单列表等）都要带 `offerId`（`offerIdOf(affiliateUrl)`，取 `ad=`/`a=`/`advertiserid=`），新增统计行同样遵守；列表类接口数据量大时要支持分页，前端统一按翻页展示，不全量渲染。
   - 退单识别：status 命中关键词 reject/refund/cancel/void/decline/revers（不区分大小写）。
-- Click 页 `clickSummary`：返回"已启用过的链 + 最新 500 条 + 所有带订单的点击ID"合并，否则最新链全是排队未用的恒为 0。Normal 链 24h 后被清理，所以"已启用"先看台账 `ADS_CLICK_TRACK.ACTIVATED_AT`，链点击数在链被删后回退台账 `LINK_CLICKS`；`TrackReportService` 换链时写 `ACTIVATED_AT`，用完时写 `USED_UP_AT`/`LINK_CLICKS`。返回 `ordersWithClickId`/`ordersWithoutClickId` 供前端核对订单数。每行带 `offerId`（affiliate URL 的 `ad=`，即 BonusArrive offer ID）。
+- Click 页 `clickSummary`：返回"已启用过的链 + 最新 500 条 + 所有带订单的点击ID"合并，否则最新链全是排队未用的恒为 0。Normal 链 24h 后被清理，所以"已启用"只看台账 `ADS_CLICK_TRACK.ACTIVATED_AT`（081 之前的数据由 changelog 085 从 `SHIFT_LINK.CLICK_BASE` 回填，查询不再逐行查 ShiftLink；台账有 owner+id / owner+任务 / owner+启用时间 三个组合索引，Post Back 页的查询都靠它们），链点击数在链被删后回退台账 `LINK_CLICKS`；`TrackReportService` 换链时写 `ACTIVATED_AT`，用完时写 `USED_UP_AT`/`LINK_CLICKS`。返回 `ordersWithClickId`/`ordersWithoutClickId` 供前端核对订单数。每行带 `offerId`（affiliate URL 的 `ad=`，即 BonusArrive offer ID）。
 - 订单列表 `GET /api/postback` 返回 `PostBackOrderView`（订单字段 `@JsonUnwrapped` 平铺 + `offerId` + 估算点击时间）：平台没回传 click_time（空/`0`/1970）时，按点击ID对应链的上线时间估算 `estimatedClickTime`，区间 `clickTimeFrom`（上线）~`clickTimeTo`（上报显示用完）；旧数据没有上线时间时用链生成时间（`LINK_CREATED`）。
 
 ### 5. Normal Task 的 subid 占位符
 - 保存（create/update 走 `validateAndNormalize`）时 `ensureSubIdPlaceholder` 规范化 affiliate URL：`subid=`/`sub_id=`（大小写不敏感）统一成 `subid={subid}`，多处只留一处，缺失则追加；`sub2id=` 不动；超 `AFFILIATE_URL_MAX`（512，`ADS_NORMAL_INFO.AFFILITE_URL` 列长）放弃追加。
 - 运行时只替换 `{subid}` / `(subid)` / `{adid}`。非 BonusArrive 平台的点击ID要写在平台回传的参数上：PartnerBoost `uid={subid}`（回传 `uid`）、YeahPromos `tag1={subid}`（Postback `Tag_1={tag1}`）；写平台自己的宏（`{uid}`、`{tag_1}`）会原样发出，归因失败。`platformName` 与 postback 的 `AFFILIATE_SITE` 一致：`BonusArrive` / `Partnerboost` / `Yeahpromos`。
+
+- 排名字段 `OVERALL_RANK`（final_top300 的 Final Rank，所有平台）/ `PLATFORM_RANK`（任务平台自己 top300 的 Rank）只做展示。`PUT /api/normal-ads/{id}` 里 0 或负数表示清空；批量同步走 `PUT /api/normal-ads/ranks`（`[{id, overallRank, platformRank}]`，null 清空，只改排名，不动 adsOwner / Quartz，非管理员只能改自己的任务），由 `lunalvabeau_site/bonusarrive_offers/10_sync_normal_ranks.bat` 调用。`GET /api/normal-ads` 支持 `sortBy=overallRank|platformRank|googleAdsLaunched&sortDir=asc|desc`（空值总排最后，再按 id 倒序；其他值按默认 id 倒序）。
+- `GOOGLE_ADS_LAUNCHED`（是否已在 Google Ads 投放过）：`NormalLaunchService.markLaunched` 按 owner+campaign 名标记，置 true 后不回退。可手动强制：create/update 请求带 `googleAdsLaunchedMode=YES|NO`（写 `GOOGLE_ADS_LAUNCHED_MANUAL=true`，之后 `markLaunched` 跳过该任务），`AUTO` 取消强制并按 `launchedFromReports`（任务自己的上报累计 + 同名历史）重新判断，不传则不改。触发点：`/api/track/report` 行的累计点击或花费 > 0（暂停的也算）、`/api/track/daily` 有曝光/点击/花费的天或首次花费日期。新建任务时按同名历史（花费台账 >0、每日数据有活动、快照有首次花费日）直接判定，删任务重建不丢。历史任务由 changelog 084 一次性回填（同样的数据源 + 任务上的 `LAST_REPORT_CLICKS/COST`）。
 
 ### 6. 落地页采集与导入（`LandingImportService` / `LandingCollectorController`）
 - 本地工具 `lunalvabeau_site/landing_collector` 采集返利平台落地页，产出 `CashBack/邮箱名/平台/商家.txt`。

@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -70,19 +71,25 @@ public class AdsNormalInfoController {
             @RequestParam(required = false) String platformName,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String adsOwner,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDir,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             HttpServletRequest request) {
         Long userId = getUserId(request);
         int safePage = Math.max(page, 0);
         int safeSize = Math.max(size, 1);
+        boolean customSort = sortBy != null && AdsNormalInfoService.SORTABLE_FIELDS.contains(sortBy);
         Page<AdsNormalInfo> adsNormalInfos = adsNormalInfoService.search(
                 campainName,
                 platformName,
                 status,
                 adsOwner,
                 userId,
-                PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "id")));
+                sortBy,
+                sortDir,
+                customSort ? PageRequest.of(safePage, safeSize)
+                        : PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "id")));
         return ResponseEntity.ok(new PageImpl<>(
                 adsNormalInfos.getContent().stream().map(this::enrichExecuteTimes).toList(),
                 adsNormalInfos.getPageable(),
@@ -99,6 +106,25 @@ public class AdsNormalInfoController {
             response.put("success", true);
             response.put("message", "ADS_NORMAL_INFO updated successfully");
             response.put("data", updated);
+            return ResponseEntity.ok(response);
+        } catch (IllegalArgumentException e) {
+            Map<String, Object> response = new HashMap<>();
+            response.put("success", false);
+            response.put("message", e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
+        }
+    }
+
+    // 批量同步排名 (bat 10 sync_normal_ranks.js 调用) / batch rank sync used by sync_normal_ranks.js
+    @PutMapping("/ranks")
+    public ResponseEntity<Map<String, Object>> updateRanks(@RequestBody List<AdsNormalInfoService.RankUpdate> updates,
+                                                           HttpServletRequest request) {
+        try {
+            AdsNormalInfoService.RankUpdateResult result = adsNormalInfoService.updateRanks(updates, getUserId(request));
+            Map<String, Object> response = new HashMap<>();
+            response.put("success", true);
+            response.put("updated", result.updated());
+            response.put("notFound", result.notFound());
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
             Map<String, Object> response = new HashMap<>();

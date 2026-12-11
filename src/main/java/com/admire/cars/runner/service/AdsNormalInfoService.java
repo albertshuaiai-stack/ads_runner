@@ -8,6 +8,7 @@ import com.admire.cars.runner.event.AdsAutoTaskRegistrationEvent;
 import com.admire.cars.runner.repository.AdsNormalInfoRepository;
 import com.admire.cars.runner.repository.UserRepository;
 import jakarta.persistence.criteria.Predicate;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+@Slf4j
 @Service
 @Transactional
 public class AdsNormalInfoService {
@@ -40,19 +42,34 @@ public class AdsNormalInfoService {
     private final AdsNormalInfoRepository adsNormalInfoRepository;
     private final UserRepository userRepository;
     private final ApplicationEventPublisher eventPublisher;
+    private final NormalLaunchService normalLaunchService;
+
+    // 列表可排序的字段, 空值总排最后 / sortable list fields; empty values always go last
+    public static final java.util.Set<String> SORTABLE_FIELDS = java.util.Set.of("overallRank", "platformRank", "googleAdsLaunched");
 
     public AdsNormalInfoService(
             AdsNormalInfoRepository adsNormalInfoRepository,
             UserRepository userRepository,
-            ApplicationEventPublisher eventPublisher) {
+            ApplicationEventPublisher eventPublisher,
+            NormalLaunchService normalLaunchService) {
         this.adsNormalInfoRepository = adsNormalInfoRepository;
         this.userRepository = userRepository;
         this.eventPublisher = eventPublisher;
+        this.normalLaunchService = normalLaunchService;
     }
 
     public AdsNormalInfo create(AdsNormalInfo adsNormalInfo, Long currentUserId) {
         adsNormalInfo.setAdsOwner(resolveAdsOwner(currentUserId));
         validateAndNormalize(adsNormalInfo);
+        adsNormalInfo.setOverallRank(normalizeRank(adsNormalInfo.getOverallRank()));
+        adsNormalInfo.setPlatformRank(normalizeRank(adsNormalInfo.getPlatformRank()));
+        if (adsNormalInfo.getOverallRank() != null || adsNormalInfo.getPlatformRank() != null) {
+            adsNormalInfo.setRankUpdateDate(LocalDateTime.now());
+        }
+        adsNormalInfo.setGoogleAdsLaunchedManual(Boolean.FALSE);
+        adsNormalInfo.setGoogleAdsLaunched(
+                normalLaunchService.hasLaunchHistory(adsNormalInfo.getAdsOwner(), adsNormalInfo.getCampainName()));
+        applyLaunchMode(adsNormalInfo, adsNormalInfo.getGoogleAdsLaunchedMode());
         adsNormalInfo.setCreateDate(LocalDateTime.now());
         AdsNormalInfo saved = adsNormalInfoRepository.save(adsNormalInfo);
         publishAutoTaskRegistration(saved);
@@ -65,12 +82,25 @@ public class AdsNormalInfoService {
                 .orElseThrow(() -> new IllegalArgumentException("ADS_NORMAL_INFO not found: " + id));
     }
 
-    public Page<AdsNormalInfo> search(String campainName, String platformName, String status, String adsOwner, Long currentUserId, Pageable pageable) {
+    // sortBy 为 SORTABLE_FIELDS 之一时按它排序 (空值最后, 再按 id 倒序), pageable 不应再带排序
+    // With a SORTABLE_FIELDS sortBy the list is ordered by it (empty last, then id desc); pageable should be unsorted
+    public Page<AdsNormalInfo> search(String campainName, String platformName, String status, String adsOwner, Long currentUserId,
+                                      String sortBy, String sortDir, Pageable pageable) {
         User currentUser = getCurrentUser(currentUserId);
         boolean admin = isAdmin(currentUser);
         String scopedAdsOwner = admin ? adsOwner : currentUser.getUserPhoneNumber();
+        String sortField = sortBy != null && SORTABLE_FIELDS.contains(sortBy) ? sortBy : null;
+        boolean ascending = !"desc".equalsIgnoreCase(sortDir);
         Specification<AdsNormalInfo> specification = (root, query, criteriaBuilder) -> {
             List<Predicate> predicates = new ArrayList<>();
+            // count 查询不能带 order by / the count query must not be ordered
+            if (sortField != null && query.getResultType() != Long.class && query.getResultType() != long.class) {
+                jakarta.persistence.criteria.Path<Object> path = root.get(sortField);
+                query.orderBy(
+                        criteriaBuilder.asc(criteriaBuilder.selectCase().when(criteriaBuilder.isNull(path), 1).otherwise(0)),
+                        ascending ? criteriaBuilder.asc(path) : criteriaBuilder.desc(path),
+                        criteriaBuilder.desc(root.get("id")));
+            }
 
             if (StringUtils.hasText(campainName)) {
                 predicates.add(criteriaBuilder.like(
@@ -131,13 +161,87 @@ public class AdsNormalInfoService {
         if (updateData.getStatus() != null) {
             existing.setStatus(updateData.getStatus());
         }
+        // 0 或负数表示清空排名 / zero or negative clears the rank
+        if (updateData.getOverallRank() != null || updateData.getPlatformRank() != null) {
+            if (updateData.getOverallRank() != null) {
+                existing.setOverallRank(normalizeRank(updateData.getOverallRank()));
+            }
+            if (updateData.getPlatformRank() != null) {
+                existing.setPlatformRank(normalizeRank(updateData.getPlatformRank()));
+            }
+            existing.setRankUpdateDate(LocalDateTime.now());
+        }
         existing.setAdsOwner(resolveAdsOwner(currentUserId));
+        applyLaunchMode(existing, updateData.getGoogleAdsLaunchedMode());
 
         validateAndNormalize(existing);
         existing.setUpdateDate(LocalDateTime.now());
         AdsNormalInfo saved = adsNormalInfoRepository.save(existing);
         publishAutoTaskRegistration(saved);
         return saved;
+    }
+
+    public record RankUpdate(Long id, Integer overallRank, Integer platformRank) {
+    }
+
+    public record RankUpdateResult(int updated, List<Long> notFound) {
+    }
+
+    // 只改排名, 不动负责人和 Quartz 任务; null / 0 清空排名; 非管理员只能改自己的任务
+    // Ranks only: owner and Quartz trigger untouched; null / 0 clears; non-admins can only touch their own tasks
+    public RankUpdateResult updateRanks(List<RankUpdate> updates, Long currentUserId) {
+        User currentUser = getCurrentUser(currentUserId);
+        boolean admin = isAdmin(currentUser);
+        List<Long> notFound = new ArrayList<>();
+        int updated = 0;
+        LocalDateTime now = LocalDateTime.now();
+        for (RankUpdate update : updates == null ? List.<RankUpdate>of() : updates) {
+            if (update == null || update.id() == null) {
+                continue;
+            }
+            AdsNormalInfo task = adsNormalInfoRepository.findById(update.id()).orElse(null);
+            if (task == null || (!admin && !currentUser.getUserPhoneNumber().equalsIgnoreCase(task.getAdsOwner()))) {
+                notFound.add(update.id());
+                continue;
+            }
+            task.setOverallRank(normalizeRank(update.overallRank()));
+            task.setPlatformRank(normalizeRank(update.platformRank()));
+            task.setRankUpdateDate(now);
+            adsNormalInfoRepository.save(task);
+            updated++;
+        }
+        log.info("NORMAL_RANK_UPDATE user={} requested={} updated={} notFound={}",
+                currentUser.getUserPhoneNumber(), updates == null ? 0 : updates.size(), updated, notFound);
+        return new RankUpdateResult(updated, notFound);
+    }
+
+    // YES / NO 强制设置, 之后上报不再改; AUTO 取消强制并按上报重新判断; 为空不改
+    // YES / NO force the flag and reports stop changing it; AUTO drops the override and re-derives it; empty leaves it as is
+    private void applyLaunchMode(AdsNormalInfo task, String mode) {
+        if (!StringUtils.hasText(mode)) {
+            return;
+        }
+        switch (mode.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "YES" -> {
+                task.setGoogleAdsLaunchedManual(Boolean.TRUE);
+                task.setGoogleAdsLaunched(Boolean.TRUE);
+            }
+            case "NO" -> {
+                task.setGoogleAdsLaunchedManual(Boolean.TRUE);
+                task.setGoogleAdsLaunched(Boolean.FALSE);
+            }
+            case "AUTO" -> {
+                task.setGoogleAdsLaunchedManual(Boolean.FALSE);
+                task.setGoogleAdsLaunched(normalLaunchService.launchedFromReports(task));
+            }
+            default -> throw new IllegalArgumentException("googleAdsLaunchedMode must be AUTO, YES or NO");
+        }
+        log.info("NORMAL_GOOGLE_ADS_LAUNCHED_MODE adsId={} campaign={} mode={} launched={}",
+                task.getId(), task.getCampainName(), mode, task.getGoogleAdsLaunched());
+    }
+
+    private static Integer normalizeRank(Integer rank) {
+        return rank == null || rank <= 0 ? null : rank;
     }
 
     public void delete(Long id) {

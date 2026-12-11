@@ -16,4 +16,6 @@ public interface AdsCampaignCostRepository extends JpaRepository<AdsCampaignCost
     boolean existsByAdsOwnerAndCampaignNameAndCampaignIdIsNotNull(String adsOwner, String campaignName);
 
     List<AdsCampaignCost> findByAdsOwner(String adsOwner);
+
+    boolean existsByAdsOwnerAndCampaignNameAndLifetimeCostGreaterThan(String adsOwner, String campaignName, java.math.BigDecimal cost);
 }

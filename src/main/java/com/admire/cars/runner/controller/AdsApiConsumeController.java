@@ -290,25 +290,48 @@ public class AdsApiConsumeController {
             HttpServletRequest request) {
 
         AdsNormalPostBack adsNormalPostBack = new AdsNormalPostBack();
-        adsNormalPostBack.setAdvertiserShopId(offerId);
-        adsNormalPostBack.setAdvertiserShopName(offerName);
-        adsNormalPostBack.setSignId(actionId);
+        adsNormalPostBack.setAdvertiserShopId(unlessMacro(offerId));
+        adsNormalPostBack.setAdvertiserShopName(unlessMacro(offerName));
+        adsNormalPostBack.setSignId(unlessMacro(actionId));
         // 线索类动作没有 order_id, 用全局唯一的 action_id 去重 / lead actions carry no order_id; action_id is unique per action
-        adsNormalPostBack.setOrderNo(StringUtils.hasText(orderId) ? orderId : actionId);
-        adsNormalPostBack.setOrderTime(actionTime);
+        adsNormalPostBack.setOrderNo(StringUtils.hasText(unlessMacro(orderId)) ? unlessMacro(orderId) : unlessMacro(actionId));
+        adsNormalPostBack.setOrderTime(unlessMacro(actionTime));
         adsNormalPostBack.setAffiliateSite("Admitad");
         try {
-            adsNormalPostBack.setOrderAmount(parseBigDecimal(orderSum, "order_sum"));
-            adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(paymentSum, "payment_sum"));
+            adsNormalPostBack.setOrderAmount(parseBigDecimal(unlessMacro(orderSum), "order_sum"));
+            adsNormalPostBack.setUserCommissionAmount(parseBigDecimal(unlessMacro(paymentSum), "payment_sum"));
         } catch (IllegalArgumentException e) {
             return rejectPostBack(adsNormalPostBack, apiKeyParam, e.getMessage());
         }
-        adsNormalPostBack.setStatus(resolveSubId(status, request, "status"));
-        adsNormalPostBack.setSubId(resolveSubId(subId, request, "sub_id"));
-        adsNormalPostBack.setSubId2(resolveSubId(subId1, request, "sub_id1", "subid2"));
-        adsNormalPostBack.setClickTime(clickTime);
+        adsNormalPostBack.setStatus(unlessMacro(resolveSubId(status, request, "status")));
+        adsNormalPostBack.setSubId(unlessMacro(resolveSubId(subId, request, "sub_id")));
+        adsNormalPostBack.setSubId2(unlessMacro(resolveSubId(subId1, request, "sub_id1", "subid2")));
+        adsNormalPostBack.setClickTime(unlessMacro(clickTime));
         log.info("postback with Admitad:{}", adsNormalPostBack);
+        // Admitad 后台 Test 没填测试值时宏原样发来, 没有订单号: 回 200 让测试通过, 不落库
+        // Admitad's Test button sends the raw macros when no test values are set; with no order number answer 200 and save nothing
+        if (!StringUtils.hasText(adsNormalPostBack.getOrderNo())) {
+            try {
+                userService.getEnabledUserByApiKey(resolveApiKey(apiKeyParam));
+            } catch (IllegalArgumentException e) {
+                return rejectPostBack(adsNormalPostBack, apiKeyParam, e.getMessage());
+            }
+            log.info("POSTBACK_TEST_IGNORED site=Admitad: no order_id / action_id, nothing saved");
+            Map<String, Object> response = new HashMap<>();
+            response.put("success", true);
+            response.put("message", "test postback received, nothing saved (no order_id / action_id).");
+            return ResponseEntity.ok(response);
+        }
         return createPostBack(apiKeyParam, adsNormalPostBack);
+    }
+
+    // 未替换的宏 ([[payment_sum]] 这类) 当空值 / an unsubstituted macro such as [[payment_sum]] counts as empty
+    private static String unlessMacro(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.trim();
+        return v.startsWith("[[") && v.endsWith("]]") ? null : v;
     }
 
 

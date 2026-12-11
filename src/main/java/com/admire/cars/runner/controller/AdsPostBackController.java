@@ -58,11 +58,18 @@ public class AdsPostBackController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String advertiserShopId,
             @RequestParam(required = false) String advertiserShopName,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDir,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             HttpServletRequest request) {
         int safePage = Math.max(page, 0);
         int safeSize = Math.max(size, 1);
+        // 目前只支持按商家名排序, 同名再按 id 倒序 / only the shop name is sortable, ties by id desc
+        Sort sort = "advertiserShopName".equals(sortBy)
+                ? Sort.by("desc".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC, "advertiserShopName")
+                        .and(Sort.by(Sort.Direction.DESC, "id"))
+                : Sort.by(Sort.Direction.DESC, "id");
         try {
             Page<AdsNormalPostBack> postBacks = adsNormalPostBackService.search(
                     adsOwner,
@@ -72,7 +79,7 @@ public class AdsPostBackController {
                     advertiserShopId,
                     advertiserShopName,
                     getUserIdOrNull(request),
-                    PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "id")));
+                    PageRequest.of(safePage, safeSize, sort));
             return ResponseEntity.ok(postBackAttributionService.describeOrders(postBacks));
         } catch (IllegalArgumentException ex) {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, ex.getMessage(), ex);
@@ -136,6 +143,105 @@ public class AdsPostBackController {
         try {
             return ResponseEntity.ok(postBackAttributionService.clickSummary(
                     adsOwner, getUserIdOrNull(request), size));
+        } catch (IllegalArgumentException ex) {
+            return badRequest(ex);
+        }
+    }
+
+    // Click 页签列表: 后端筛选/合计/排序/分页, 只返回当前页 / Click tab list, filtered, totalled, sorted and paged
+    @GetMapping("/click-summary/page")
+    public ResponseEntity<Map<String, Object>> clickSummaryPage(
+            @RequestParam(required = false) String adsOwner,
+            @RequestParam(required = false) String platformName,
+            @RequestParam(required = false) String campainName,
+            @RequestParam(defaultValue = "false") boolean onlyClicked,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDir,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            HttpServletRequest request) {
+        try {
+            return ResponseEntity.ok(postBackAttributionService.clickSummaryPage(adsOwner, getUserIdOrNull(request),
+                    platformName, campainName, onlyClicked, sortBy, sortDir, page, size));
+        } catch (IllegalArgumentException ex) {
+            return badRequest(ex);
+        }
+    }
+
+    // 汇总卡片/按平台/未归因/归因自检 / summary cards, platforms, unmatched and health
+    @GetMapping("/stats/summary")
+    public ResponseEntity<Map<String, Object>> statsSummary(
+            @RequestParam(required = false) String adsOwner,
+            HttpServletRequest request) {
+        try {
+            return ResponseEntity.ok(postBackAttributionService.statsSummary(adsOwner, getUserIdOrNull(request)));
+        } catch (IllegalArgumentException ex) {
+            return badRequest(ex);
+        }
+    }
+
+    // By Normal Task 分页 / paged per-task rows
+    @GetMapping("/stats/tasks")
+    public ResponseEntity<Map<String, Object>> statsTasks(
+            @RequestParam(required = false) String adsOwner,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDir,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            HttpServletRequest request) {
+        try {
+            return ResponseEntity.ok(postBackAttributionService.statsTasks(adsOwner, getUserIdOrNull(request),
+                    sortBy, sortDir, page, size));
+        } catch (IllegalArgumentException ex) {
+            return badRequest(ex);
+        }
+    }
+
+    // 按天明细分页 (date 为空取最新一天) / paged by-day rows, newest day when date is empty
+    @GetMapping("/stats/daily")
+    public ResponseEntity<Map<String, Object>> statsDaily(
+            @RequestParam(required = false) String adsOwner,
+            @RequestParam(required = false) String date,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDir,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            HttpServletRequest request) {
+        try {
+            return ResponseEntity.ok(postBackAttributionService.statsDaily(adsOwner, getUserIdOrNull(request),
+                    date, sortBy, sortDir, page, size));
+        } catch (IllegalArgumentException ex) {
+            return badRequest(ex);
+        }
+    }
+
+    // Click 页签按天合计 (最多 7 行) / Click tab per-day totals, at most 7 rows
+    @GetMapping("/stats/day-totals")
+    public ResponseEntity<?> statsDayTotals(
+            @RequestParam(required = false) String adsOwner,
+            HttpServletRequest request) {
+        try {
+            return ResponseEntity.ok(postBackAttributionService.statsDayTotals(adsOwner, getUserIdOrNull(request)));
+        } catch (IllegalArgumentException ex) {
+            return badRequest(ex);
+        }
+    }
+
+    // 按周: 每周合计 + 选中周明细分页 (weekFrom 为空取最新一周) / weekly totals plus the selected week's paged rows
+    @GetMapping("/stats/weekly")
+    public ResponseEntity<Map<String, Object>> statsWeekly(
+            @RequestParam(required = false) String adsOwner,
+            @RequestParam(required = false) String weekFrom,
+            @RequestParam(required = false) String weekSortBy,
+            @RequestParam(required = false) String weekSortDir,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDir,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            HttpServletRequest request) {
+        try {
+            return ResponseEntity.ok(postBackAttributionService.statsWeekly(adsOwner, getUserIdOrNull(request),
+                    weekFrom, weekSortBy, weekSortDir, sortBy, sortDir, page, size));
         } catch (IllegalArgumentException ex) {
             return badRequest(ex);
         }

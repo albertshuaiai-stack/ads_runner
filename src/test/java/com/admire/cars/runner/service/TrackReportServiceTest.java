@@ -42,6 +42,7 @@ class TrackReportServiceTest {
     private AdsNormalInfoRepository normalInfoRepository;
     private AdsCampaignCostService costService;
     private AdsClickTrackService clickTrackService;
+    private NormalLaunchService launchService;
     private final List<ShiftLink> normalLinks = new ArrayList<>();
 
     @BeforeEach
@@ -65,8 +66,9 @@ class TrackReportServiceTest {
         normalInfoRepository = mock(AdsNormalInfoRepository.class);
         costService = mock(AdsCampaignCostService.class);
         clickTrackService = mock(AdsClickTrackService.class);
+        launchService = mock(NormalLaunchService.class);
         service = new TrackReportService(userService, linkRepository, helper,
-                quotaService, normalInfoRepository, costService, clickTrackService);
+                quotaService, normalInfoRepository, costService, clickTrackService, launchService);
     }
 
     private ShiftLink link(long id, Long clickBase, long displayTimes) {
@@ -98,6 +100,19 @@ class TrackReportServiceTest {
     private void report(long clicks) {
         service.applyCampaignClicks(API_KEY,
                 List.of(new TrackReportService.CampaignClicks(CAMPAIGN, clicks, null, null, null, null)));
+    }
+
+    @Test
+    void reportWithClicksOrCostMarksTaskLaunched() {
+        report(0);
+        verify(launchService, never()).markLaunched(any(), any(), any());
+
+        service.applyCampaignClicks(API_KEY, List.of(
+                new TrackReportService.CampaignClicks(CAMPAIGN, 0L, new BigDecimal("0.35"), "USD", "1", "PAUSED")));
+        verify(launchService).markLaunched(OWNER, CAMPAIGN, "track-report");
+
+        report(3);
+        verify(launchService, org.mockito.Mockito.times(2)).markLaunched(OWNER, CAMPAIGN, "track-report");
     }
 
     @Test

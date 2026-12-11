@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- OVERALL_RANK: final_top300 Final Rank (all platforms); PLATFORM_RANK: Rank in the task platform's own top300 -->
+    <changeSet id="normal-ads-083-add-offer-rank" author="copilot">
+        <addColumn tableName="ADS_NORMAL_INFO">
+            <column name="OVERALL_RANK" type="INT"/>
+            <column name="PLATFORM_RANK" type="INT"/>
+            <column name="RANK_UPDATE_DATE" type="TIMESTAMP"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

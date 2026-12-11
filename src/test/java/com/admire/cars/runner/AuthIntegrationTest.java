@@ -697,6 +697,276 @@ public class AuthIntegrationTest {
     }
 
     @Test
+    public void normalAdsRanksAreSavedSyncedInBatchAndScopedToOwner() {
+        User ownerOne = new User();
+        ownerOne.setUserName("rankowner1");
+        ownerOne.setUserEmail("rankowner1@example.com");
+        ownerOne.setUserPhoneNumber("7100000001");
+        ownerOne.setUserPassword("pass123");
+        User ownerTwo = new User();
+        ownerTwo.setUserName("rankowner2");
+        ownerTwo.setUserEmail("rankowner2@example.com");
+        ownerTwo.setUserPhoneNumber("7100000002");
+        ownerTwo.setUserPassword("pass123");
+        webTestClient.post().uri("/api/users/register").bodyValue(ownerOne).exchange().expectStatus().isCreated();
+        webTestClient.post().uri("/api/users/register").bodyValue(ownerTwo).exchange().expectStatus().isCreated();
+        String tokenOne = webTestClient.post().uri("/api/auth/login")
+                .bodyValue(Map.of("loginId", "rankowner1@example.com", "password", "pass123"))
+                .exchange().expectStatus().isOk()
+                .expectBody(Map.class).returnResult().getResponseBody().get("amToken").toString();
+        String tokenTwo = webTestClient.post().uri("/api/auth/login")
+                .bodyValue(Map.of("loginId", "rankowner2@example.com", "password", "pass123"))
+                .exchange().expectStatus().isOk()
+                .expectBody(Map.class).returnResult().getResponseBody().get("amToken").toString();
+
+        Map<?, ?> created = webTestClient.post().uri("/api/normal-ads")
+                .header("AMtoken", tokenOne)
+                .bodyValue(Map.of(
+                        "campainName", "Rank Task One",
+                        "campainCountry", "US",
+                        "platformName", "BonusArrive",
+                        "status", "PAUSED",
+                        "overallRank", 15,
+                        "platformRank", 1))
+                .exchange().expectStatus().isCreated()
+                .expectBody(Map.class).returnResult().getResponseBody();
+        Number idOne = (Number) created.get("id");
+        Number idTwo = (Number) webTestClient.post().uri("/api/normal-ads")
+                .header("AMtoken", tokenTwo)
+                .bodyValue(Map.of("campainName", "Rank Task Two", "campainCountry", "US",
+                        "platformName", "BonusArrive", "status", "PAUSED"))
+                .exchange().expectStatus().isCreated()
+                .expectBody(Map.class).returnResult().getResponseBody().get("id");
+
+        webTestClient.get().uri("/api/normal-ads/" + idOne)
+                .header("AMtoken", tokenOne)
+                .exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.overallRank").isEqualTo(15)
+                .jsonPath("$.platformRank").isEqualTo(1);
+
+        // 批量同步: 改自己的, 别人的任务算 notFound / batch: own task updated, the other owner's task reported as notFound
+        java.util.List<Map<String, Object>> batch = new java.util.ArrayList<>();
+        batch.add(Map.of("id", idOne, "overallRank", 3, "platformRank", 2));
+        batch.add(Map.of("id", idTwo, "overallRank", 9, "platformRank", 9));
+        webTestClient.put().uri("/api/normal-ads/ranks")
+                .header("AMtoken", tokenOne)
+                .bodyValue(batch)
+                .exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.updated").isEqualTo(1)
+                .jsonPath("$.notFound[0]").isEqualTo(idTwo.intValue());
+        webTestClient.get().uri("/api/normal-ads/" + idOne)
+                .header("AMtoken", tokenOne)
+                .exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.overallRank").isEqualTo(3)
+                .jsonPath("$.platformRank").isEqualTo(2)
+                .jsonPath("$.adsOwner").isEqualTo("7100000001");
+        webTestClient.get().uri("/api/normal-ads/" + idTwo)
+                .header("AMtoken", tokenTwo)
+                .exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.overallRank").doesNotExist();
+
+        // offer 掉出榜单: null 清空 / offer dropped off the sheets: null clears the rank
+        java.util.Map<String, Object> clear = new java.util.HashMap<>();
+        clear.put("id", idOne);
+        clear.put("overallRank", null);
+        clear.put("platformRank", 4);
+        webTestClient.put().uri("/api/normal-ads/ranks")
+                .header("AMtoken", tokenOne)
+                .bodyValue(java.util.List.of(clear))
+                .exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.updated").isEqualTo(1);
+        webTestClient.get().uri("/api/normal-ads/" + idOne)
+                .header("AMtoken", tokenOne)
+                .exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.overallRank").doesNotExist()
+                .jsonPath("$.platformRank").isEqualTo(4);
+
+        // 编辑弹窗: 0 清空 / edit form: zero clears
+        webTestClient.put().uri("/api/normal-ads/" + idOne)
+                .header("AMtoken", tokenOne)
+                .bodyValue(Map.of("overallRank", 7, "platformRank", 0))
+                .exchange().expectStatus().isOk();
+        webTestClient.get().uri("/api/normal-ads/" + idOne)
+                .header("AMtoken", tokenOne)
+                .exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.overallRank").isEqualTo(7)
+                .jsonPath("$.platformRank").doesNotExist();
+    }
+
+    // 自动任务执行期间 (读任务 -> 十几秒代理请求 -> 写回) 上报标记了投放过, 写回计数不能把标记/排名覆盖回旧值
+    // While the auto job is mid-run a report marks the task launched; writing the job's counters must not reset it
+    @Test
+    public void autoJobCounterWriteDoesNotOverwriteLaunchedFlagOrRanks() {
+        User owner = new User();
+        owner.setUserName("raceowner");
+        owner.setUserEmail("raceowner@example.com");
+        owner.setUserPhoneNumber("7300000001");
+        owner.setUserPassword("pass123");
+        webTestClient.post().uri("/api/users/register").bodyValue(owner).exchange().expectStatus().isCreated();
+        String token = webTestClient.post().uri("/api/auth/login")
+                .bodyValue(Map.of("loginId", "raceowner@example.com", "password", "pass123"))
+                .exchange().expectStatus().isOk()
+                .expectBody(Map.class).returnResult().getResponseBody().get("amToken").toString();
+        String apiKey = java.util.Base64.getEncoder().encodeToString("7300000001".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Number id = (Number) webTestClient.post().uri("/api/normal-ads")
+                .header("AMtoken", token)
+                .bodyValue(Map.of("campainName", "RaceTask", "campainCountry", "US", "platformName", "BonusArrive",
+                        "status", "PAUSED", "overallRank", 9))
+                .exchange().expectStatus().isCreated()
+                .expectBody(Map.class).returnResult().getResponseBody().get("id");
+
+        // 任务读到的旧快照 / the job's stale snapshot
+        com.admire.cars.runner.entity.AdsNormalInfo stale = adsNormalInfoRepository.findById(id.longValue()).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertFalse(stale.getGoogleAdsLaunched());
+
+        webTestClient.post().uri("/api/track/report?api_key=" + apiKey)
+                .bodyValue(Map.of("data", java.util.List.of(
+                        Map.of("name", "RaceTask", "clicks", 12, "cost", 3.4, "currency", "USD", "id", "21", "status", "ENABLED"))))
+                .exchange().expectStatus().isOk();
+        webTestClient.put().uri("/api/normal-ads/ranks")
+                .header("AMtoken", token)
+                .bodyValue(java.util.List.of(Map.of("id", id, "overallRank", 2, "platformRank", 1)))
+                .exchange().expectStatus().isOk();
+
+        stale.rollCountDate(java.time.LocalDate.now().toString());
+        stale.setSuccessCount(stale.getSuccessCount() + 1);
+        adsNormalInfoRepository.updateRunCounters(stale.getId(), stale.getSuccessCount(), stale.getFailedCount(),
+                java.time.LocalDateTime.now(), stale.getCountDate(), java.time.LocalDateTime.now());
+
+        webTestClient.get().uri("/api/normal-ads/" + id)
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.googleAdsLaunched").isEqualTo(true)
+                .jsonPath("$.overallRank").isEqualTo(2)
+                .jsonPath("$.platformRank").isEqualTo(1)
+                .jsonPath("$.lastReportClicks").isEqualTo(12)
+                .jsonPath("$.successCount").isEqualTo(1);
+    }
+
+    @Test
+    public void normalAdsSortByRankAndGoogleAdsLaunchedFromReports() {
+        User owner = new User();
+        owner.setUserName("launchowner");
+        owner.setUserEmail("launchowner@example.com");
+        owner.setUserPhoneNumber("7200000001");
+        owner.setUserPassword("pass123");
+        webTestClient.post().uri("/api/users/register").bodyValue(owner).exchange().expectStatus().isCreated();
+        String token = webTestClient.post().uri("/api/auth/login")
+                .bodyValue(Map.of("loginId", "launchowner@example.com", "password", "pass123"))
+                .exchange().expectStatus().isOk()
+                .expectBody(Map.class).returnResult().getResponseBody().get("amToken").toString();
+        String apiKey = java.util.Base64.getEncoder().encodeToString("7200000001".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        java.util.Map<String, Number> ids = new java.util.HashMap<>();
+        for (Object[] t : new Object[][]{{"LaunchA", 5, 2}, {"LaunchB", null, 1}, {"LaunchC", 1, 3}}) {
+            java.util.Map<String, Object> body = new java.util.HashMap<>(Map.of(
+                    "campainName", t[0], "campainCountry", "US", "platformName", "BonusArrive", "status", "PAUSED"));
+            if (t[1] != null) body.put("overallRank", t[1]);
+            body.put("platformRank", t[2]);
+            ids.put((String) t[0], (Number) webTestClient.post().uri("/api/normal-ads")
+                    .header("AMtoken", token).bodyValue(body)
+                    .exchange().expectStatus().isCreated()
+                    .expectBody(Map.class).returnResult().getResponseBody().get("id"));
+        }
+
+        // 空排名在升序和降序时都排最后 / empty ranks go last both ways
+        webTestClient.get().uri("/api/normal-ads?page=0&size=10&campainName=Launch&sortBy=overallRank&sortDir=asc")
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.totalElements").isEqualTo(3)
+                .jsonPath("$.content[0].campainName").isEqualTo("LaunchC")
+                .jsonPath("$.content[1].campainName").isEqualTo("LaunchA")
+                .jsonPath("$.content[2].campainName").isEqualTo("LaunchB");
+        webTestClient.get().uri("/api/normal-ads?page=0&size=10&campainName=Launch&sortBy=overallRank&sortDir=desc")
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.content[0].campainName").isEqualTo("LaunchA")
+                .jsonPath("$.content[2].campainName").isEqualTo("LaunchB");
+        webTestClient.get().uri("/api/normal-ads?page=0&size=2&campainName=Launch&sortBy=platformRank&sortDir=asc")
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.totalElements").isEqualTo(3)
+                .jsonPath("$.content[0].campainName").isEqualTo("LaunchB")
+                .jsonPath("$.content[1].campainName").isEqualTo("LaunchA")
+                .jsonPath("$.content[0].googleAdsLaunched").isEqualTo(false);
+
+        // 有点击/花费的上报才标记投放过 / only rows with clicks or cost mark the task launched
+        webTestClient.post().uri("/api/track/report?api_key=" + apiKey)
+                .bodyValue(Map.of("data", java.util.List.of(
+                        Map.of("name", "LaunchA", "clicks", 0, "cost", 0, "currency", "USD", "id", "11", "status", "ENABLED"),
+                        Map.of("name", "LaunchC", "clicks", 4, "cost", 1.25, "currency", "USD", "id", "12", "status", "ENABLED"))))
+                .exchange().expectStatus().isOk();
+        webTestClient.get().uri("/api/normal-ads/" + ids.get("LaunchA"))
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.googleAdsLaunched").isEqualTo(false);
+        webTestClient.get().uri("/api/normal-ads/" + ids.get("LaunchC"))
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.googleAdsLaunched").isEqualTo(true);
+        webTestClient.get().uri("/api/normal-ads?page=0&size=10&campainName=Launch&sortBy=googleAdsLaunched&sortDir=desc")
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.content[0].campainName").isEqualTo("LaunchC");
+
+        // 删掉再建同名任务: 花费台账还在, 新任务直接算投放过 / recreated task keeps the launch history from the cost ledger
+        webTestClient.delete().uri("/api/normal-ads/" + ids.get("LaunchC"))
+                .header("AMtoken", token).exchange().expectStatus().isOk();
+        Number recreatedId = (Number) webTestClient.post().uri("/api/normal-ads")
+                .header("AMtoken", token)
+                .bodyValue(Map.of("campainName", "LaunchC", "campainCountry", "US", "platformName", "BonusArrive", "status", "PAUSED"))
+                .exchange().expectStatus().isCreated()
+                .expectBody(Map.class).returnResult().getResponseBody().get("id");
+        webTestClient.get().uri("/api/normal-ads/" + recreatedId)
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.googleAdsLaunched").isEqualTo(true)
+                .jsonPath("$.googleAdsLaunchedManual").isEqualTo(false);
+
+        // 强制 No 后, 再来有点击的上报也不改回 Yes / forced No survives a later report with clicks
+        webTestClient.put().uri("/api/normal-ads/" + recreatedId)
+                .header("AMtoken", token)
+                .bodyValue(Map.of("googleAdsLaunchedMode", "NO"))
+                .exchange().expectStatus().isOk();
+        webTestClient.post().uri("/api/track/report?api_key=" + apiKey)
+                .bodyValue(Map.of("data", java.util.List.of(
+                        Map.of("name", "LaunchC", "clicks", 9, "cost", 2.5, "currency", "USD", "id", "13", "status", "ENABLED"))))
+                .exchange().expectStatus().isOk();
+        webTestClient.get().uri("/api/normal-ads/" + recreatedId)
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.googleAdsLaunched").isEqualTo(false)
+                .jsonPath("$.googleAdsLaunchedManual").isEqualTo(true);
+
+        // 强制 Yes 也可以用在还没上报的任务上 / forcing Yes works on a task with no reports
+        webTestClient.put().uri("/api/normal-ads/" + ids.get("LaunchA"))
+                .header("AMtoken", token)
+                .bodyValue(Map.of("googleAdsLaunchedMode", "YES"))
+                .exchange().expectStatus().isOk();
+        webTestClient.get().uri("/api/normal-ads/" + ids.get("LaunchA"))
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.googleAdsLaunched").isEqualTo(true);
+
+        // 恢复 Auto: 按上报重新判断 / back to auto re-derives the flag from the reports
+        webTestClient.put().uri("/api/normal-ads/" + recreatedId)
+                .header("AMtoken", token)
+                .bodyValue(Map.of("googleAdsLaunchedMode", "AUTO"))
+                .exchange().expectStatus().isOk();
+        webTestClient.get().uri("/api/normal-ads/" + recreatedId)
+                .header("AMtoken", token).exchange().expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.googleAdsLaunched").isEqualTo(true)
+                .jsonPath("$.googleAdsLaunchedManual").isEqualTo(false);
+        webTestClient.put().uri("/api/normal-ads/" + ids.get("LaunchA"))
+                .header("AMtoken", token)
+                .bodyValue(Map.of("googleAdsLaunchedMode", "maybe"))
+                .exchange().expectStatus().isBadRequest();
+    }
+
+    @Test
     public void nonAdminOnlySeesOwnNormalMatrixAndShiftLinkRecordsWhileAdminSeesAll() {
         User admin = new User();
         admin.setUserName("scopeadmin");

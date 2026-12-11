@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- 081 之前启用的链没有 ACTIVATED_AT, 用仍存在的 SHIFT_LINK.CLICK_BASE 补上 (时间取链生成时间, 与旧的估算口径一致),
+         之后"已启用"只看 ACTIVATED_AT, 不再逐行查 SHIFT_LINK -->
+    <!-- Links activated before 081 have no ACTIVATED_AT: fill it from SHIFT_LINK.CLICK_BASE (link creation time, the old
+         estimate) so "activated" only reads ACTIVATED_AT and no longer probes SHIFT_LINK per row -->
+    <changeSet id="085-backfill-click-track-activated-at" author="copilot">
+        <sql>
+            UPDATE ADS_CLICK_TRACK
+            SET ACTIVATED_AT = (SELECT s.CREATE_DATE FROM SHIFT_LINK s
+                                WHERE s.ID = ADS_CLICK_TRACK.SHIFT_LINK_ID AND s.CLICK_BASE IS NOT NULL)
+            WHERE ACTIVATED_AT IS NULL
+              AND SHIFT_LINK_ID IN (SELECT ID FROM SHIFT_LINK WHERE CLICK_BASE IS NOT NULL)
+        </sql>
+    </changeSet>
+
+    <!-- Post Back 页的三个查询: 按 owner 取最新 (findRecent / countByOwner)、按 owner 汇总任务 (aggregateByOwner, 含 CLICK_COUNT
+         可只读索引)、按 owner 取已启用 (findReached) -->
+    <!-- Post Back page queries: newest per owner, per-task aggregate per owner (covering with CLICK_COUNT), activated per owner -->
+    <changeSet id="085-click-track-owner-indexes" author="copilot">
+        <createIndex indexName="IDX_ADS_CLICK_TRACK_OWNER_ID" tableName="ADS_CLICK_TRACK">
+            <column name="ADS_OWNER"/>
+            <column name="ID"/>
+        </createIndex>
+        <createIndex indexName="IDX_ADS_CLICK_TRACK_OWNER_TASK" tableName="ADS_CLICK_TRACK">
+            <column name="ADS_OWNER"/>
+            <column name="NORMAL_ADS_ID"/>
+            <column name="CLICK_COUNT"/>
+        </createIndex>
+        <createIndex indexName="IDX_ADS_CLICK_TRACK_OWNER_ACTIVATED" tableName="ADS_CLICK_TRACK">
+            <column name="ADS_OWNER"/>
+            <column name="ACTIVATED_AT"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

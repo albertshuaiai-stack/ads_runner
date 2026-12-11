@@ -29,6 +29,14 @@ public interface AdsDailyStatRepository extends JpaRepository<AdsDailyStat, Long
             """)
     List<Object[]> findFirstSpendDates(@Param("adsOwner") String adsOwner);
 
+    // 该 campaign 是否有过曝光/点击/花费 / whether the campaign ever had impressions, clicks or cost
+    @Query("""
+            select count(s) > 0 from AdsDailyStat s
+            where s.adsOwner = :adsOwner and s.campaignName = :campaignName
+              and (coalesce(s.impressions, 0) > 0 or coalesce(s.clicks, 0) > 0 or coalesce(s.cost, 0) > 0)
+            """)
+    boolean hasActivity(@Param("adsOwner") String adsOwner, @Param("campaignName") String campaignName);
+
     // 每个 owner 最早一条数据的日期: [adsOwner, minDate] / earliest stat date per owner
     @Query("""
             select s.adsOwner, min(s.statDate) from AdsDailyStat s

@@ -179,4 +179,19 @@
     <!-- Normal affiliate url widened to 512 for PartnerBoost track urls -->
     <include file="db/changelog/db.changelog-082-normal-affiliate-url-length.xml"/>
 
+    <!-- Normal task offer ranks: overall (all platforms) and own-platform rank, synced from the top300 sheets -->
+    <include file="db/changelog/db.changelog-083-normal-offer-rank.xml"/>
+
+    <!-- Normal task flag: has the campaign ever run in Google Ads (from the script reports), backfilled for old tasks -->
+    <include file="db/changelog/db.changelog-084-normal-google-ads-launched.xml"/>
+
+    <!-- Click ledger: backfill ACTIVATED_AT and add owner composite indexes for the Post Back page -->
+    <include file="db/changelog/db.changelog-085-click-track-indexes.xml"/>
+
+    <!-- Normal task: Google Ads launched flag can be forced by hand -->
+    <include file="db/changelog/db.changelog-086-normal-google-ads-launched-manual.xml"/>
+
+    <!-- Re-derive the launched flag once after the auto job stopped overwriting the whole row -->
+    <include file="db/changelog/db.changelog-087-normal-google-ads-launched-rebackfill.xml"/>
+
 </databaseChangeLog>
