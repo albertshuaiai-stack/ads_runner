@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- Google Ads 脚本要执行的操作 (暂停系列 / 加否定词), 先审批后执行 / actions for the Google Ads script, approved before they run -->
+    <changeSet id="script-action-088-001-table" author="copilot">
+        <createTable tableName="ADS_SCRIPT_ACTION">
+            <column name="ID" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="ADS_OWNER" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="CAMPAIGN_NAME" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ACTION_TYPE" type="VARCHAR(32)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="KEYWORD_TEXT" type="VARCHAR(255)"/>
+            <column name="MATCH_TYPE" type="VARCHAR(16)"/>
+            <column name="SOURCE" type="VARCHAR(32)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="REASON" type="VARCHAR(512)"/>
+            <column name="STATUS" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="RESULT_MESSAGE" type="VARCHAR(512)"/>
+            <column name="APPROVED_AT" type="TIMESTAMP"/>
+            <column name="APPLIED_AT" type="TIMESTAMP"/>
+            <column name="LAST_SEEN_AT" type="TIMESTAMP"/>
+            <column name="CREATE_DATE" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="UPDATE_DATE" type="TIMESTAMP"/>
+        </createTable>
+        <createIndex indexName="IDX_ADS_SCRIPT_ACTION_OWNER_STATUS" tableName="ADS_SCRIPT_ACTION">
+            <column name="ADS_OWNER"/>
+            <column name="STATUS"/>
+        </createIndex>
+    </changeSet>
+
+    <!-- 经 /api/click 中转的每次真实点击: gclid 与关键词, 用来把订单对应到关键词 / each real click through /api/click with gclid and keyword -->
+    <changeSet id="click-hit-088-002-table" author="copilot">
+        <createTable tableName="ADS_CLICK_HIT">
+            <column name="ID" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="CLICK_ID" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ADS_OWNER" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="NORMAL_ADS_ID" type="BIGINT"/>
+            <column name="CAMPAIGN_NAME" type="VARCHAR(128)"/>
+            <column name="GCLID" type="VARCHAR(255)"/>
+            <column name="KEYWORD" type="VARCHAR(255)"/>
+            <column name="MATCH_TYPE" type="VARCHAR(16)"/>
+            <column name="NETWORK" type="VARCHAR(16)"/>
+            <column name="DEVICE" type="VARCHAR(16)"/>
+            <column name="HIT_TIME" type="TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex indexName="IDX_ADS_CLICK_HIT_CLICK_ID" tableName="ADS_CLICK_HIT">
+            <column name="CLICK_ID"/>
+        </createIndex>
+        <createIndex indexName="IDX_ADS_CLICK_HIT_OWNER_TIME" tableName="ADS_CLICK_HIT">
+            <column name="ADS_OWNER"/>
+            <column name="HIT_TIME"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

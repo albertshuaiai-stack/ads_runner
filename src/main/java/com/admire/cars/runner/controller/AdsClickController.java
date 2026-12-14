@@ -34,11 +34,22 @@ public class AdsClickController {
     public ResponseEntity<Void> click(
             @RequestParam(value = "cid", required = false) String clickId,
             @RequestParam(value = "lp", required = false) String landingPage,
+            @RequestParam(value = "gclid", required = false) String gclid,
+            @RequestParam(value = "kw", required = false) String keyword,
+            @RequestParam(value = "mt", required = false) String matchType,
+            @RequestParam(value = "net", required = false) String network,
+            @RequestParam(value = "dev", required = false) String device,
             HttpServletRequest request) {
         Optional<AdsClickTrack> found = adsClickTrackService.recordRealClick(clickId);
         if (found.isEmpty()) {
             log.warn("CLICK_REDIRECT_REJECTED clickId={} reason=unknown_click_id", clickId);
             return ResponseEntity.notFound().build();
+        }
+        // 记录失败不能影响跳转, 否则这次点击的联盟佣金会丢 / a failed hit record must never block the redirect
+        try {
+            adsClickTrackService.recordHit(found.get(), gclid, keyword, matchType, network, device);
+        } catch (RuntimeException e) {
+            log.error("CLICK_HIT_RECORD_FAILED clickId={} error={}", clickId, e.toString());
         }
         String target = buildTarget(found.get(), landingPage);
         if (!StringUtils.hasText(target)) {

@@ -126,6 +126,30 @@ public final class AdsKeywordRules {
         return new ArrayList<>(tokens);
     }
 
+    // 判断搜索词"不是品牌搜索"用的宽松品牌词: 方案品牌名 (含去后缀)、系列名、商家名、落地页域名全部并入.
+    // 误判会把品牌词加成否定词 (方案写 "Eufy US" 时 [eufy] 被当成非品牌), 所以宁可漏报
+    // Loose brand tokens for the "not a brand search" check: plan aliases (also suffix-stripped), campaign, shop
+    // names and landing host all count. A miss would turn a brand word into a negative, so err on the inclusive side
+    public static List<String> brandTokensForNegatives(String brandName, String campaignName, String landingUrl,
+                                                       String... shopNames) {
+        Set<String> tokens = new LinkedHashSet<>();
+        if (StringUtils.hasText(brandName)) {
+            for (String alias : brandName.split("[,/|;]")) {
+                addToken(tokens, alias);
+                addToken(tokens, stripNameSuffix(alias));
+            }
+        }
+        addToken(tokens, campaignName);
+        addToken(tokens, stripNameSuffix(campaignName));
+        if (shopNames != null) {
+            for (String shopName : shopNames) {
+                addToken(tokens, stripNameSuffix(shopName));
+            }
+        }
+        addToken(tokens, hostBrand(landingUrl));
+        return new ArrayList<>(tokens);
+    }
+
     // 去掉末尾的联盟/地区后缀词, 至少保留一个词 / drop trailing affiliate / region words, keep at least one word
     static String stripNameSuffix(String name) {
         if (!StringUtils.hasText(name)) {

@@ -32,6 +32,8 @@ public class WebConfig implements WebMvcConfigurer {
                         // Ads 脚本点击上报, 由 Controller 自行校验 api_key / script click report, api_key checked in controller
                         "/api/track/report",
                         "/api/track/daily",
+                        // Ads 脚本拉取/回写操作队列, 由 Controller 自行校验 api_key / script action queue, api_key checked in controller
+                        "/api/script/**",
                         // 落地页采集/上传脚本, 由 Controller 自行校验 api_key / landing collector scripts, api_key checked in controller
                         "/api/collector/**");
     }

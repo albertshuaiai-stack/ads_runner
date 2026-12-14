@@ -43,6 +43,22 @@ class AdsKeywordRulesTest {
     }
 
     @Test
+    void negativeCheckTokensIncludeCampaignAndHostEvenWithPlanBrand() {
+        List<String> eufy = AdsKeywordRules.brandTokensForNegatives("Eufy US", "EufyUS", "https://www.eufy.com/");
+        assertTrue(AdsKeywordRules.containsBrand("eufy", eufy));
+
+        List<String> greenlight = AdsKeywordRules.brandTokensForNegatives("Greenlight Kids Debit Card", "Greenlight", null);
+        assertTrue(AdsKeywordRules.containsBrand("greenlight card", greenlight));
+
+        List<String> epic = AdsKeywordRules.brandTokensForNegatives("Epic Kids Books", "Epic", "https://www.getepic.com/");
+        assertTrue(AdsKeywordRules.containsBrand("getepic", epic));
+
+        List<String> eufyMake = AdsKeywordRules.brandTokensForNegatives("eufyMake US", "EufyMake", null);
+        assertTrue(AdsKeywordRules.containsBrand("eufy make", eufyMake));
+        assertFalse(AdsKeywordRules.containsBrand("usd to ars", eufyMake));
+    }
+
+    @Test
     void planBrandNameOverridesFallbacks() {
         List<String> tokens = AdsKeywordRules.brandTokens("smith, smith teamaker", "smithtea", null, "Smith Teamaker");
 

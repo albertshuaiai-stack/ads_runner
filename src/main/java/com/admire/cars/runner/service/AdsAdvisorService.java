@@ -434,7 +434,7 @@ public class AdsAdvisorService {
                 nonBuyingTermCostShare(terms), lastSpend);
         AdsReviewRules.Decision decision = AdsReviewRules.decide(metrics);
 
-        List<String> brandTokens = AdsKeywordRules.brandTokens(
+        List<String> brandTokens = AdsKeywordRules.brandTokensForNegatives(
                 plan == null ? null : plan.getBrandName(), task.getCampainName(), task.getLandingPageUrl(),
                 shopNames.toArray(new String[0]));
 

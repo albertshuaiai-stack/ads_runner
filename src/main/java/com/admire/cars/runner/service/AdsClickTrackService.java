@@ -1,8 +1,10 @@
 package com.admire.cars.runner.service;
 
+import com.admire.cars.runner.entity.AdsClickHit;
 import com.admire.cars.runner.entity.AdsClickTrack;
 import com.admire.cars.runner.entity.AdsNormalInfo;
 import com.admire.cars.runner.entity.ShiftLink;
+import com.admire.cars.runner.repository.AdsClickHitRepository;
 import com.admire.cars.runner.repository.AdsClickTrackRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -21,9 +23,44 @@ import java.util.Optional;
 public class AdsClickTrackService {
 
     private final AdsClickTrackRepository adsClickTrackRepository;
+    private final AdsClickHitRepository adsClickHitRepository;
 
-    public AdsClickTrackService(AdsClickTrackRepository adsClickTrackRepository) {
+    public AdsClickTrackService(AdsClickTrackRepository adsClickTrackRepository,
+                                AdsClickHitRepository adsClickHitRepository) {
         this.adsClickTrackRepository = adsClickTrackRepository;
+        this.adsClickHitRepository = adsClickHitRepository;
+    }
+
+    // /api/click 每次命中记一行 gclid + 关键词; 宏没被 Google 替换时 (原样 {gclid}) 当空值
+    // One row per /api/click hit with gclid and keyword; unreplaced macros such as {gclid} are stored as empty
+    @Transactional
+    public void recordHit(AdsClickTrack track, String gclid, String keyword, String matchType,
+                          String network, String device) {
+        AdsClickHit hit = new AdsClickHit();
+        hit.setClickId(track.getClickId());
+        hit.setAdsOwner(track.getAdsOwner());
+        hit.setNormalAdsId(track.getNormalAdsId());
+        hit.setCampaignName(track.getCampainName());
+        hit.setGclid(macroValue(gclid, 255));
+        hit.setKeyword(macroValue(keyword, 255));
+        hit.setMatchType(macroValue(matchType, 16));
+        hit.setNetwork(macroValue(network, 16));
+        hit.setDevice(macroValue(device, 16));
+        hit.setHitTime(LocalDateTime.now());
+        adsClickHitRepository.save(hit);
+        log.info("CLICK_HIT_RECORDED clickId={} normalAdsId={} keyword={} matchType={} hasGclid={}",
+                hit.getClickId(), hit.getNormalAdsId(), hit.getKeyword(), hit.getMatchType(), hit.getGclid() != null);
+    }
+
+    static String macroValue(String value, int max) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            return null;
+        }
+        return trimmed.length() <= max ? trimmed : trimmed.substring(0, max);
     }
 
     // 生成 ShiftLink 时落一条点击ID / persist the click id when a shift link is generated

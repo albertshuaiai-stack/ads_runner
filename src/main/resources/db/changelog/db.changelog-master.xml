@@ -194,4 +194,7 @@
     <!-- Re-derive the launched flag once after the auto job stopped overwriting the whole row -->
     <include file="db/changelog/db.changelog-087-normal-google-ads-launched-rebackfill.xml"/>
 
+    <!-- Script action queue (pause / negatives) and per-click gclid + keyword hits -->
+    <include file="db/changelog/db.changelog-088-script-actions-click-hits.xml"/>
+
 </databaseChangeLog>
