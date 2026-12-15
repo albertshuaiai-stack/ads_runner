@@ -1,10 +1,7 @@
 package com.admire.cars.runner.service;
 
-import com.admire.cars.runner.config.ClickRedirectConfig;
-import com.admire.cars.runner.entity.AdsClickTrack;
 import com.admire.cars.runner.entity.ShiftLink;
 import com.admire.cars.runner.entity.User;
-import com.admire.cars.runner.repository.AdsClickTrackRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,21 +25,13 @@ public class AdsApiConsumeService {
 
     private final ShiftLinkRotationHelper rotationHelper;
 
-    private final ClickRedirectConfig clickRedirectConfig;
-
-    private final AdsClickTrackRepository clickTrackRepository;
-
     public AdsApiConsumeService(
             UserService userService,
             ShiftLinkConsumeAsyncService shiftLinkConsumeAsyncService,
-            ShiftLinkRotationHelper rotationHelper,
-            ClickRedirectConfig clickRedirectConfig,
-            AdsClickTrackRepository clickTrackRepository) {
+            ShiftLinkRotationHelper rotationHelper) {
         this.userService = userService;
         this.shiftLinkConsumeAsyncService = shiftLinkConsumeAsyncService;
         this.rotationHelper = rotationHelper;
-        this.clickRedirectConfig = clickRedirectConfig;
-        this.clickTrackRepository = clickTrackRepository;
     }
 
     @Transactional(readOnly = true)
@@ -78,25 +67,8 @@ public class AdsApiConsumeService {
 
         ShiftLink selectedLink = selected.get();
         String shiftLink = buildTrackingTemplate(selectedLink);
-        if (NORMAL_ADS_TYPE.equals(adsType) && clickRedirectConfig.enabledFor(normalizedCampaignName)) {
-            shiftLink = redirectTemplate(selectedLink, shiftLink, normalizedCampaignName);
-        }
         shiftLinkConsumeAsyncService.recordLogOnly(selectedLink.getId());
         return shiftLink;
-    }
-
-    // 经 /api/click 中转: 由它按点击ID跳到同一条联盟链接; 链没有点击ID台账时退回直接模板
-    // Route through /api/click, which redirects to the same affiliate link by click id; falls back without a ledger row
-    private String redirectTemplate(ShiftLink link, String directTemplate, String campaignName) {
-        List<AdsClickTrack> tracks = clickTrackRepository.findByShiftLinkId(link.getId());
-        if (tracks.isEmpty()) {
-            log.warn("CLICK_REDIRECT_TEMPLATE_SKIPPED campaign={} shiftLinkId={} reason=no_click_track",
-                    campaignName, link.getId());
-            return directTemplate;
-        }
-        String clickId = tracks.get(0).getClickId();
-        log.info("CLICK_REDIRECT_TEMPLATE campaign={} shiftLinkId={} clickId={}", campaignName, link.getId(), clickId);
-        return clickRedirectConfig.wrap(clickId);
     }
 
     // 生成跟踪模板: landingPageUrl 必须逐字符等于 fullUrl 中的落地页片段, 否则替换后缺少 {lpurl}, Google 会拒绝

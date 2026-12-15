@@ -3,7 +3,6 @@ package com.admire.cars.runner.controller;
 import com.admire.cars.runner.entity.AdsCampaignPlan;
 import com.admire.cars.runner.service.AdsAdvisorService;
 import com.admire.cars.runner.service.ApprovalStatsService;
-import com.admire.cars.runner.service.KeywordConversionService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -30,27 +29,10 @@ public class AdsAdvisorController {
 
     private final AdsAdvisorService advisorService;
     private final ApprovalStatsService approvalStatsService;
-    private final KeywordConversionService keywordConversionService;
 
-    public AdsAdvisorController(AdsAdvisorService advisorService, ApprovalStatsService approvalStatsService,
-                                KeywordConversionService keywordConversionService) {
+    public AdsAdvisorController(AdsAdvisorService advisorService, ApprovalStatsService approvalStatsService) {
         this.advisorService = advisorService;
         this.approvalStatsService = approvalStatsService;
-        this.keywordConversionService = keywordConversionService;
-    }
-
-    // 关键词级转化 (需要广告系列开启 /api/click 中转) / keyword-level conversions (needs the /api/click redirect)
-    @GetMapping("/keywords")
-    public ResponseEntity<?> keywords(@RequestParam(required = false) String adsOwner,
-                                      @RequestParam(required = false) Integer days,
-                                      HttpServletRequest request) {
-        try {
-            return ResponseEntity.ok(keywordConversionService.stats(adsOwner, days, userId(request)));
-        } catch (IllegalArgumentException ex) {
-            return badRequest(ex);
-        } catch (RuntimeException ex) {
-            return serverError("keywords", adsOwner, ex);
-        }
     }
 
     // 订单确认率与现金流 / order approval rate and cash flow
