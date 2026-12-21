@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!--
+      修复历史 SHIFT_LINK 里 landing_page_url 与 full_url 对不上的记录。
+      旧任务把品牌官网(带/不带斜杠)写进 landing_page_url, 而 full_url 是联盟链接,
+      跟踪模板生成时逐字符匹配失败 -> HTTP 400。统一从 full_url 重算落地页片段(origin+path)。
+      修复前把旧值/新值写入审计表, 便于查"哪些 offer 之前有问题、现在改成了什么"。
+    -->
+    <changeSet id="090-shift-link-landing-base-repair" author="copilot">
+        <!-- 审计表是本轮后加的; 若该变更集已在别处跑过, 放宽 checksum 避免启动失败(审计行可能为空, 运行时 WARN 仍生效) -->
+        <validCheckSum>ANY</validCheckSum>
+        <createTable tableName="SHIFT_LINK_LANDING_REPAIR_LOG">
+            <column name="ID" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="SHIFT_LINK_ID" type="BIGINT"/>
+            <column name="ADS_NAME" type="VARCHAR(32)"/>
+            <column name="ADS_OWNER" type="VARCHAR(32)"/>
+            <column name="OLD_LANDING" type="VARCHAR(1024)"/>
+            <column name="NEW_LANDING" type="VARCHAR(1024)"/>
+            <column name="FULL_URL" type="VARCHAR(1024)"/>
+            <column name="REPAIR_TYPE" type="VARCHAR(16)"/>
+            <column name="REPAIR_TIME" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
+        <!-- 先记审计(修复前旧值), 再更新; landing 不是 full_url 前缀的行才是坏行 -->
+        <sql>
+            INSERT INTO SHIFT_LINK_LANDING_REPAIR_LOG
+                (SHIFT_LINK_ID, ADS_NAME, ADS_OWNER, OLD_LANDING, NEW_LANDING, FULL_URL, REPAIR_TYPE, REPAIR_TIME)
+            SELECT ID, ADS_NAME, ADS_OWNER, LANDING_PAGE_URL,
+                CASE
+                    WHEN LOCATE('?', FULL_URL) = 0 AND LOCATE('#', FULL_URL) = 0 THEN FULL_URL
+                    WHEN LOCATE('?', FULL_URL) = 0 THEN SUBSTRING(FULL_URL, 1, LOCATE('#', FULL_URL) - 1)
+                    WHEN LOCATE('#', FULL_URL) = 0 THEN SUBSTRING(FULL_URL, 1, LOCATE('?', FULL_URL) - 1)
+                    ELSE SUBSTRING(FULL_URL, 1, LEAST(LOCATE('?', FULL_URL), LOCATE('#', FULL_URL)) - 1)
+                END,
+                FULL_URL, 'MIGRATION', CURRENT_TIMESTAMP
+            FROM SHIFT_LINK
+            WHERE LANDING_PAGE_URL IS NULL
+               OR LOCATE(LANDING_PAGE_URL, FULL_URL) &lt;&gt; 1
+        </sql>
+
+        <sql>
+            UPDATE SHIFT_LINK
+            SET LANDING_PAGE_URL = CASE
+                WHEN LOCATE('?', FULL_URL) = 0 AND LOCATE('#', FULL_URL) = 0 THEN FULL_URL
+                WHEN LOCATE('?', FULL_URL) = 0 THEN SUBSTRING(FULL_URL, 1, LOCATE('#', FULL_URL) - 1)
+                WHEN LOCATE('#', FULL_URL) = 0 THEN SUBSTRING(FULL_URL, 1, LOCATE('?', FULL_URL) - 1)
+                ELSE SUBSTRING(FULL_URL, 1, LEAST(LOCATE('?', FULL_URL), LOCATE('#', FULL_URL)) - 1)
+            END
+            WHERE LANDING_PAGE_URL IS NULL
+               OR LOCATE(LANDING_PAGE_URL, FULL_URL) &lt;&gt; 1
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

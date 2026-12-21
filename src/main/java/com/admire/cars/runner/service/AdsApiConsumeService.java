@@ -2,6 +2,7 @@ package com.admire.cars.runner.service;
 
 import com.admire.cars.runner.entity.ShiftLink;
 import com.admire.cars.runner.entity.User;
+import com.admire.cars.runner.util.AffiliateUrlUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -71,22 +72,27 @@ public class AdsApiConsumeService {
         return shiftLink;
     }
 
-    // 生成跟踪模板: landingPageUrl 必须逐字符等于 fullUrl 中的落地页片段, 否则替换后缺少 {lpurl}, Google 会拒绝
-    // Build tracking template; only the first occurrence is replaced, and mismatches fail fast instead of returning a bad template
+    // 生成跟踪模板: 优先用库里 landingPageUrl 在 fullUrl 定位(保住 ?url={lpurl} 这类参数值落地页),
+    // 失配(历史脏数据: 品牌官网带斜杠 vs 联盟链接无斜杠)时退回从 fullUrl 推导, 不再 fail-fast 报 400。
+    // Prefer the stored landingPageUrl so query-parameter landing pages keep working; fall back to
+    // deriving from fullUrl when the stored value is stale (trailing-slash mismatch), instead of HTTP 400.
     private String buildTrackingTemplate(ShiftLink selectedLink) {
         String fullUrl = selectedLink.getFullUrl();
-        String landingPageUrl = selectedLink.getLandingPageUrl();
-        if (!StringUtils.hasText(landingPageUrl)) {
-            throw new IllegalArgumentException(
-                    "landingPageUrl is required for shift link id=" + selectedLink.getId());
+        String storedLanding = selectedLink.getLandingPageUrl();
+        // 库里 landing 失配/为空 -> 走兜底。打 WARN 标出哪些 offer 之前数据有问题、现在已被兜底处理
+        // log the offers whose stored landing base is stale so we can see which ones the fallback is fixing
+        if (!AffiliateUrlUtil.landingBaseMatches(fullUrl, storedLanding)) {
+            log.warn("TRACKING_TEMPLATE_LANDING_FALLBACK shiftLinkId={} adsName={} adsOwner={} "
+                            + "storedLanding={} derivedLanding={} fullUrl={}",
+                    selectedLink.getId(), selectedLink.getAdsName(), selectedLink.getAdsOwner(),
+                    storedLanding, AffiliateUrlUtil.landingBase(fullUrl), fullUrl);
         }
-        int index = fullUrl.indexOf(landingPageUrl);
-        if (index < 0) {
-            throw new IllegalArgumentException(
-                    "landingPageUrl does not match fullUrl for shift link id=" + selectedLink.getId()
-                            + ", adsName=" + selectedLink.getAdsName());
+        String template = AffiliateUrlUtil.buildTrackingTemplate(fullUrl, storedLanding);
+        if (template.equals("{lpurl}")) {
+            log.warn("TRACKING_TEMPLATE_BARE_LPURL shiftLinkId={} adsName={} fullUrl={}",
+                    selectedLink.getId(), selectedLink.getAdsName(), fullUrl);
         }
-        return fullUrl.substring(0, index) + "{lpurl}" + fullUrl.substring(index + landingPageUrl.length());
+        return template;
     }
 
 }

@@ -11,6 +11,7 @@ import com.admire.cars.runner.service.proxy.IpProxyService;
 import com.admire.cars.runner.service.proxy.UserAgentService;
 import com.admire.cars.runner.util.AdsHttpClientTool;
 import com.admire.cars.runner.util.AdsHttpResponseDto;
+import com.admire.cars.runner.util.AffiliateUrlUtil;
 import okhttp3.OkHttpClient;
 import org.quartz.JobDataMap;
 import org.quartz.JobExecutionContext;
@@ -77,7 +78,9 @@ public class NormalAdsAutoTaskJob extends AdsAutoTaskJob {
                 shiftLink.setAdsName(adsNormalInfo.getCampainName());
                 shiftLink.setAdsType(Constant.ADS_TYPE_NORMAL);
                 shiftLink.setPlatformName(adsNormalInfo.getPlatformName());
-                shiftLink.setLandingPageUrl(adsNormalInfo.getLandingPageUrl());
+                // 落地页片段从本次生成的联盟链接推导, 不能用任务配置的品牌官网(斜杠不一致会让跟踪模板失效)
+                // derive landing base from the actual affiliate URL, not the configured brand URL (slash mismatch breaks the template)
+                shiftLink.setLandingPageUrl(AffiliateUrlUtil.landingBase(adsHttpResponseDto.getUrl()));
                 shiftLink.setFullUrl(adsHttpResponseDto.getUrl());
                 shiftLink.setDisplayNumber(shiftLinkClickConfig.capacityFor(Constant.ADS_TYPE_NORMAL));
                 // 链接状态固定 RUNNING, 停不停投由任务控制 / link status is always RUNNING; the ads task decides pausing

@@ -200,5 +200,8 @@
     <!-- Ad-group sync configs for the manual Google Ads Ad Sync script -->
     <include file="db/changelog/db.changelog-089-ads-sync-config.xml"/>
 
+    <!-- Repair historical SHIFT_LINK landing_page_url values that no longer match full_url -->
+    <include file="db/changelog/db.changelog-090-shift-link-landing-base-repair.xml"/>
+
 </databaseChangeLog>
 
