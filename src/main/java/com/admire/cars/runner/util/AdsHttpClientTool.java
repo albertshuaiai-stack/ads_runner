@@ -12,6 +12,8 @@ import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.BufferedSource;
 import org.apache.commons.compress.utils.Lists;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -59,6 +61,8 @@ public class AdsHttpClientTool {
     private AdsTaskLogRepository adsTaskLogRepository;
 
     private static final int MAX_REDIRECT_HOPS = 10;
+    // 跳转脚本几乎都在 HTML 前部；整页商家 HTML 不必走代理 / redirect scripts sit early; skip full merchant HTML
+    private static final int MAX_REDIRECT_BODY_BYTES = 64 * 1024;
     private static final Pattern JS_REDIRECT_PATTERN = Pattern.compile(
             "(?is)(?:window|document|top|self)\\s*\\.\\s*location(?:\\.href)?\\s*=\\s*['\"]([^'\"]+)['\"]");
     private static final Pattern LOCATION_REPLACE_PATTERN = Pattern.compile(
@@ -196,8 +200,14 @@ public class AdsHttpClientTool {
                                 adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, responseUri.toString(), "");
                                 break;
                             }
-                            String responseBody = response.body() != null ? response.body().string() : "";
-                            String redirectTarget = resolveClientRedirectTarget(responseBody, response.header("Refresh"), response.header("Location"), currentUri);
+                            String locationHeader = response.header("Location");
+                            String refreshHeader = response.header("Refresh");
+                            String responseBody = "";
+                            String redirectTarget = resolveClientRedirectTarget(responseBody, refreshHeader, locationHeader, currentUri);
+                            if (!StringUtils.hasText(redirectTarget)) {
+                                responseBody = readBodyForRedirect(response);
+                                redirectTarget = resolveClientRedirectTarget(responseBody, refreshHeader, locationHeader, currentUri);
+                            }
                             if (StringUtils.hasText(redirectTarget)) {
                                 log.warn("Apply Normal Affiliate Ads. Request URL={} redirectTarget={} hop={} status={}", currentUri, redirectTarget, hop + 1, statusCode);
                                 URI nextUri = resolveRedirectUri(currentUri, redirectTarget);
@@ -205,6 +215,15 @@ public class AdsHttpClientTool {
                                 adsTaskLog.setPageType("client_redirect");
                                 adsTaskLog.setRedirectType(detectClientRedirectType(responseBody, currentUri));
                                 adsTaskLog.setResponseUrl(redirectTarget);
+                                // 链已指向落地页：不再请求商家页 / final url known — skip merchant fetch
+                                if (isLandingPage(nextUri, adsHttpRequestDto.getLandingPageUrl())) {
+                                    adsTaskLog.setPageType("normal");
+                                    adsTaskLog.setRedirectType("none");
+                                    adsTaskLog.setErrMsg("");
+                                    adsTaskLog.setSuccess(true);
+                                    adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, nextUri.toString(), "");
+                                    break;
+                                }
                                 currentUri = nextUri;
                                 continue;
                             }
@@ -219,8 +238,14 @@ public class AdsHttpClientTool {
                             adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, responseUri.toString(), "");
                             break;
                         } else if (statusCode >= 300 && statusCode < 400) {
-                            String responseBody = response.body() != null ? response.body().string() : "";
-                            String location = resolveServerRedirectTarget(responseBody, response.header("Location"), response.header("Refresh"), currentUri);
+                            String locationHeader = response.header("Location");
+                            String refreshHeader = response.header("Refresh");
+                            String responseBody = "";
+                            String location = resolveServerRedirectTarget(responseBody, locationHeader, refreshHeader, currentUri);
+                            if (!StringUtils.hasText(location)) {
+                                responseBody = readBodyForRedirect(response);
+                                location = resolveServerRedirectTarget(responseBody, locationHeader, refreshHeader, currentUri);
+                            }
                             if (!StringUtils.hasText(location)) {
                                 adsTaskLog.setPageType("server_redirect");
                                 adsTaskLog.setRedirectType("temporary");
@@ -234,6 +259,14 @@ public class AdsHttpClientTool {
                             adsTaskLog.setRedirectType("temporary");
                             adsTaskLog.setLocation(nextUri.toString());
                             adsTaskLog.setResponseUrl(location);
+                            if (isLandingPage(nextUri, adsHttpRequestDto.getLandingPageUrl())) {
+                                adsTaskLog.setPageType("normal");
+                                adsTaskLog.setRedirectType("none");
+                                adsTaskLog.setErrMsg("");
+                                adsTaskLog.setSuccess(true);
+                                adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, nextUri.toString(), "");
+                                break;
+                            }
                             currentUri = nextUri;
                             continue;
                         } else if (isBlockedLandingPage(statusCode, responseUri, adsHttpRequestDto.getLandingPageUrl())) {
@@ -360,12 +393,14 @@ public class AdsHttpClientTool {
                                 adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, responseUri.toString(), "");
                                 break;
                             }
-                            String responseBody = response.body() != null ? response.body().string() : "";
-                            String redirectTarget = resolveClientRedirectTarget(
-                                    responseBody,
-                                    response.header("Refresh"),
-                                    response.header("Location"),
-                                    currentUri);
+                            String locationHeader = response.header("Location");
+                            String refreshHeader = response.header("Refresh");
+                            String responseBody = "";
+                            String redirectTarget = resolveClientRedirectTarget(responseBody, refreshHeader, locationHeader, currentUri);
+                            if (!StringUtils.hasText(redirectTarget)) {
+                                responseBody = readBodyForRedirect(response);
+                                redirectTarget = resolveClientRedirectTarget(responseBody, refreshHeader, locationHeader, currentUri);
+                            }
                             if (StringUtils.hasText(redirectTarget)) {
                                 log.warn("Apply Matrix Affiliate Ads. Request URL={} redirectTarget={} hop={} status={}", currentUri, redirectTarget, hop + 1, statusCode);
                                 URI nextUri = resolveRedirectUri(currentUri, redirectTarget);
@@ -373,6 +408,12 @@ public class AdsHttpClientTool {
                                 adsTaskLog.setPageType("client_redirect");
                                 adsTaskLog.setRedirectType(detectClientRedirectType(responseBody, currentUri));
                                 adsTaskLog.setResponseUrl(redirectTarget);
+                                if (isLandingPage(nextUri, adsHttpRequestDto.getLandingPageUrl())) {
+                                    adsTaskLog.setErrMsg("");
+                                    adsTaskLog.setSuccess(true);
+                                    adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, nextUri.toString(), "");
+                                    break;
+                                }
                                 currentUri = nextUri;
                                 continue;
                             }
@@ -385,12 +426,14 @@ public class AdsHttpClientTool {
                             adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, responseUri.toString(), "");
                             break;
                         } else if (statusCode >= 300 && statusCode < 400) {
-                            String responseBody = response.body() != null ? response.body().string() : "";
-                            String location = resolveServerRedirectTarget(
-                                    responseBody,
-                                    response.header("Location"),
-                                    response.header("Refresh"),
-                                    currentUri);
+                            String locationHeader = response.header("Location");
+                            String refreshHeader = response.header("Refresh");
+                            String responseBody = "";
+                            String location = resolveServerRedirectTarget(responseBody, locationHeader, refreshHeader, currentUri);
+                            if (!StringUtils.hasText(location)) {
+                                responseBody = readBodyForRedirect(response);
+                                location = resolveServerRedirectTarget(responseBody, locationHeader, refreshHeader, currentUri);
+                            }
                             if (!StringUtils.hasText(location)) {
                                 adsTaskLog.setPageType("server_redirect");
                                 adsTaskLog.setRedirectType(detectServerRedirectType(statusCode));
@@ -403,6 +446,12 @@ public class AdsHttpClientTool {
                             adsTaskLog.setRedirectType(detectServerRedirectType(statusCode));
                             adsTaskLog.setLocation(nextUri.toString());
                             adsTaskLog.setResponseUrl(location);
+                            if (isLandingPage(nextUri, adsHttpRequestDto.getLandingPageUrl())) {
+                                adsTaskLog.setErrMsg("");
+                                adsTaskLog.setSuccess(true);
+                                adsHttpResponseDto = new AdsHttpResponseDto(StatusConstant.SUCCESS, statusCode, nextUri.toString(), "");
+                                break;
+                            }
                             currentUri = nextUri;
                             continue;
                         } else if (isBlockedLandingPage(statusCode, responseUri, adsHttpRequestDto.getLandingPageUrl())) {
@@ -620,18 +669,31 @@ public class AdsHttpClientTool {
         return null;
     }
 
+    // 优先读头再读 body，避免有 Location/Refresh 时仍拉整页 / prefer headers so we skip body when possible
     private String resolveClientRedirectTarget(String responseBody, String refreshHeader, String locationHeader, URI currentUri) {
-        String redirectTarget = extractClientRedirectTarget(responseBody, currentUri);
-        if (!StringUtils.hasText(redirectTarget)) {
-            redirectTarget = extractRefreshHeaderTarget(refreshHeader);
-        }
+        String redirectTarget = extractRefreshHeaderTarget(refreshHeader);
         if (!StringUtils.hasText(redirectTarget)) {
             redirectTarget = locationHeader;
+        }
+        if (!StringUtils.hasText(redirectTarget)) {
+            redirectTarget = extractClientRedirectTarget(responseBody, currentUri);
         }
         if (StringUtils.hasText(redirectTarget)) {
             return decodeRedirectTarget(redirectTarget);
         }
         return extractEncodedRedirectFromString(responseBody);
+    }
+
+    // 只取解析跳转所需前缀；关闭响应时丢弃剩余字节 / read only the prefix needed to resolve redirects
+    private String readBodyForRedirect(Response response) throws IOException {
+        ResponseBody body = response.body();
+        if (body == null) {
+            return "";
+        }
+        BufferedSource source = body.source();
+        source.request(MAX_REDIRECT_BODY_BYTES);
+        long size = Math.min(source.getBuffer().size(), MAX_REDIRECT_BODY_BYTES);
+        return source.getBuffer().readString(size, StandardCharsets.UTF_8);
     }
 
     private String resolveServerRedirectTarget(String responseBody, String locationHeader, String refreshHeader, URI currentUri) {

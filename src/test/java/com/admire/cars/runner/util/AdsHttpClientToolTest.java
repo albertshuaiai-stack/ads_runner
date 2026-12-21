@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,6 +65,86 @@ class AdsHttpClientToolTest {
 
             assertEquals(StatusConstant.SUCCESS, response.getStatus());
             assertEquals(baseUrl + "/final?lkid=82853225&subid=566&cid=final", response.getUrl());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // Location 已指向落地页时不再请求商家页，省掉最重的一跳 / skip merchant fetch once Location is the landing url
+    @Test
+    void applyAffiliateAd_normalStopsWhenRedirectTargetIsLandingPage() throws Exception {
+        AtomicInteger finalHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/index/index/openurl", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/final?lkid=1&subid=2");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/final", exchange -> {
+            finalHits.incrementAndGet();
+            byte[] body = "should-not-fetch".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String baseUrl = "http://localhost:" + server.getAddress().getPort();
+            AdsNormalInfo adsNormalInfo = buildNormalInfo(baseUrl);
+            mockCommonDependencies();
+
+            AdsHttpResponseDto response = adsHttpClientTool.applyAffiliateAd(adsNormalInfo);
+
+            assertEquals(StatusConstant.SUCCESS, response.getStatus());
+            assertEquals(baseUrl + "/final?lkid=1&subid=2", response.getUrl());
+            assertEquals(0, finalHits.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // Impact 风格最终链：参数全在联盟 302 Location 里（与是否请求商家页无关），短路须原样保留（含 %3A）
+    // Impact final url is already in the affiliate Location; short-circuit must keep query encoding
+    @Test
+    void applyAffiliateAd_normalKeepsImpactTrackingParamsWithoutFetchingMerchant() throws Exception {
+        AtomicInteger merchantHits = new AtomicInteger();
+        String trackingQuery = "utm_source=Impact&utm_medium=2447408&utm_content=857858"
+                + "&irclickid=TdtVCrSbrxyZU0OSn5TzVXtrUkrW%3AiWtm2pDx80"
+                + "&sharedid=6b288aa163092b00123729aa&irgwc=1&afsrc=1"
+                + "&ir_partnerid=2447408&ir_adid=857858&ir_campaignid=11976"
+                + "&ir_sharedid=6b288aa163092b00123729aa";
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        // 模拟 impact 跳转域：/click 不属于落地页前缀 /lp
+        server.createContext("/click", exchange -> {
+            String host = exchange.getRequestHeaders().getFirst("Host");
+            exchange.getResponseHeaders().add("Location",
+                    "http://" + host + "/lp?" + trackingQuery);
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/lp", exchange -> {
+            merchantHits.incrementAndGet();
+            byte[] body = "merchant-home".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String baseUrl = "http://localhost:" + server.getAddress().getPort();
+            AdsNormalInfo adsNormalInfo = buildNormalInfo(baseUrl);
+            adsNormalInfo.setAffiliteUrl(baseUrl + "/click");
+            adsNormalInfo.setLandingPageUrl(baseUrl + "/lp");
+            mockCommonDependencies();
+
+            AdsHttpResponseDto response = adsHttpClientTool.applyAffiliateAd(adsNormalInfo);
+
+            assertEquals(StatusConstant.SUCCESS, response.getStatus());
+            assertEquals(baseUrl + "/lp?" + trackingQuery, response.getUrl());
+            assertTrue(response.getUrl().contains("irclickid=TdtVCrSbrxyZU0OSn5TzVXtrUkrW%3AiWtm2pDx80"));
+            assertTrue(response.getUrl().contains("irgwc=1"));
+            assertTrue(response.getUrl().contains("sharedid=6b288aa163092b00123729aa"));
+            assertEquals(0, merchantHits.get());
         } finally {
             server.stop(0);
         }

@@ -34,6 +34,7 @@ Spring Boot 3 + Java 17，包根 `com.admire.cars.runner`。部署形态：Windo
 ### 3. 反爬容错（方案 B）
 - `AdsHttpClientTool.isBlockedLandingPage`：最终 URL 匹配落地页前缀且返回 403 时判成功（商家 TLS 指纹反爬，换 IP 无效）。errMsg 写 "landing page returned 403, accepted by url match"。Normal/Matrix/联盟测试三处都接了。
 - `AdsHttpClientTool.isRedirectedLandingPage`：请求 URL 已匹配落地页前缀、但商家返回 3xx 继续做 cookie 同步（如 AliExpress 的 `www.aliexpress.us` → `login.aliexpress.*`）时判成功，避免 10 跳耗尽后误报失败。errMsg 写 "landing page returned <status>, accepted by url match"。Normal/Matrix 两处都接了；**落地页必须填实际到达的域名**，否则前缀仍不匹配。
+- **取链省流量**：跳转目标（Location/JS/Refresh）已匹配落地页前缀则直接成功、**不再请求商家页**；有 Location/Refresh 时不读 body；需要解析中间页时最多读 64KB（`readBodyForRedirect`）。只为拿到最终 URL，不需要商家 HTML。
 - 跳转中间页（ojrq、partnercentric 等）被挡时无法套用，会正常失败。
 - `IpProxyService` 基础 OkHttpClient 必须有 `callTimeout`（防代理慢速回传挂死 Quartz 线程 + `@DisallowConcurrentExecution` 导致任务永不再触发）。
 - URL 清理 `sanitizeUriValue` 会转义 `{ } " < > ^ \` 空格 `|` `[]` 等非法字符（shein 的 `network={network}` 宏教训）；`findAuthorityPrefixEnd` 按 `/`、`?`、`#` 中最早的分隔符切分，所以 authority 后直接跟 query 的 URL（如 `https://www.lanebryant.com?camp=AFF|RTN`）也会清洗。
