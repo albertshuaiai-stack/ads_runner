@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+
+    <!-- 广告组同步配置: 本地 us_ads_sync_config.json 推上来, 手动 Ad Sync 脚本按系列名拉取 / campaign ad-group sync payloads for the manual Ad Sync script -->
+    <changeSet id="ads-sync-089-001-table" author="copilot">
+        <createTable tableName="ADS_SYNC_CONFIG">
+            <column name="ID" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="ADS_OWNER" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="CAMPAIGN_NAME" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="OFFER_ID" type="VARCHAR(64)"/>
+            <column name="COUNTRY" type="VARCHAR(8)"/>
+            <column name="PAYLOAD" type="LONGTEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="SOURCE_GENERATED_AT" type="VARCHAR(64)"/>
+            <column name="LAST_SYNC_STATUS" type="VARCHAR(16)"/>
+            <column name="LAST_SYNC_MESSAGE" type="VARCHAR(512)"/>
+            <column name="LAST_SYNC_AT" type="TIMESTAMP"/>
+            <column name="CREATE_DATE" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="UPDATE_DATE" type="TIMESTAMP"/>
+        </createTable>
+        <addUniqueConstraint tableName="ADS_SYNC_CONFIG" columnNames="ADS_OWNER, CAMPAIGN_NAME"
+                             constraintName="UK_ADS_SYNC_CONFIG_OWNER_CAMPAIGN"/>
+        <createIndex indexName="IDX_ADS_SYNC_CONFIG_OWNER" tableName="ADS_SYNC_CONFIG">
+            <column name="ADS_OWNER"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

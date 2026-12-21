@@ -197,4 +197,8 @@
     <!-- Script action queue (pause / negatives) and per-click gclid + keyword hits -->
     <include file="db/changelog/db.changelog-088-script-actions-click-hits.xml"/>
 
+    <!-- Ad-group sync configs for the manual Google Ads Ad Sync script -->
+    <include file="db/changelog/db.changelog-089-ads-sync-config.xml"/>
+
 </databaseChangeLog>
+
