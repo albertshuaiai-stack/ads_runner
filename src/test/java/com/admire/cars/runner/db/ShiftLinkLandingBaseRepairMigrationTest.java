@@ -21,8 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * 校验历史 SHIFT_LINK 里与 full_url 对不上的 landing_page_url 被重算,
- * 健康的行(landing 是 full_url 前缀)保持不动, 且被修复的行写入审计表 / verify mismatched landing bases are repaired,
- * healthy rows stay untouched, and repaired rows are recorded in the audit log
+ * 健康行(landing 是 full_url 子串, 含 query 参数落地页)保持不动, 且被修复的行写入审计表。
  */
 class ShiftLinkLandingBaseRepairMigrationTest {
 
@@ -50,6 +49,10 @@ class ShiftLinkLandingBaseRepairMigrationTest {
                 // bad: null landing
                 statement.execute("INSERT INTO SHIFT_LINK VALUES (4, "
                         + "'https://www.nullbase.com/?x=1', NULL, 'NullBase', 'owner2')");
+                // good: landing lives inside a query param (not a prefix) — must NOT be rewritten
+                statement.execute("INSERT INTO SHIFT_LINK VALUES (5, "
+                        + "'https://example.com/shift?url=https://example.com/landing', "
+                        + "'https://example.com/landing', 'QueryLanding', 'owner3')");
             }
 
             Database database = DatabaseFactory.getInstance()
@@ -71,8 +74,9 @@ class ShiftLinkLandingBaseRepairMigrationTest {
             assertEquals("https://www.eufymake.com/", landing.get(2L));
             assertEquals("https://www.noslash.com", landing.get(3L));
             assertEquals("https://www.nullbase.com/", landing.get(4L));
+            assertEquals("https://example.com/landing", landing.get(5L));
 
-            // 审计表只记录被修复的坏行(1/3/4), 健康行(2)不记; 旧值/新值/offer 名都在
+            // 审计表只记录被修复的坏行(1/3/4), 健康行(2/5)不记; 旧值/新值/offer 名都在
             Map<Long, String[]> audit = new HashMap<>();
             try (Statement statement = connection.createStatement();
                  ResultSet resultSet = statement.executeQuery(
@@ -93,6 +97,7 @@ class ShiftLinkLandingBaseRepairMigrationTest {
             assertEquals(null, audit.get(4L)[2]);
             assertEquals("https://www.nullbase.com/", audit.get(4L)[3]);
             assertEquals(false, audit.containsKey(2L));
+            assertEquals(false, audit.containsKey(5L));
         }
     }
 }

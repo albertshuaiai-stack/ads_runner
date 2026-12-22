@@ -30,7 +30,9 @@
             </column>
         </createTable>
 
-        <!-- 先记审计(修复前旧值), 再更新; landing 不是 full_url 前缀的行才是坏行 -->
+        <!-- 先记审计(修复前旧值), 再更新.
+             只修 landing 为空或不在 full_url 中出现的行(与 Java indexOf&lt;0 对齐);
+             不能用「不是前缀」——落地页在 query 参数值里(如 ?url=https://shop/...) 是合法健康数据, 误改会破坏模板 -->
         <sql>
             INSERT INTO SHIFT_LINK_LANDING_REPAIR_LOG
                 (SHIFT_LINK_ID, ADS_NAME, ADS_OWNER, OLD_LANDING, NEW_LANDING, FULL_URL, REPAIR_TYPE, REPAIR_TIME)
@@ -44,7 +46,7 @@
                 FULL_URL, 'MIGRATION', CURRENT_TIMESTAMP
             FROM SHIFT_LINK
             WHERE LANDING_PAGE_URL IS NULL
-               OR LOCATE(LANDING_PAGE_URL, FULL_URL) &lt;&gt; 1
+               OR LOCATE(LANDING_PAGE_URL, FULL_URL) = 0
         </sql>
 
         <sql>
@@ -56,7 +58,7 @@
                 ELSE SUBSTRING(FULL_URL, 1, LEAST(LOCATE('?', FULL_URL), LOCATE('#', FULL_URL)) - 1)
             END
             WHERE LANDING_PAGE_URL IS NULL
-               OR LOCATE(LANDING_PAGE_URL, FULL_URL) &lt;&gt; 1
+               OR LOCATE(LANDING_PAGE_URL, FULL_URL) = 0
         </sql>
     </changeSet>
 
