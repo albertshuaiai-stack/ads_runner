@@ -7,25 +7,35 @@ import static java.math.BigDecimal.TEN;
 import static java.math.BigDecimal.ZERO;
 
 /** USD per offer, never per campaign. Pending is exposure, not a cash receipt. */
-record BonusDailyBudget(BigDecimal cap, BigDecimal roas, BigDecimal remainingPending) {
-    static BonusDailyBudget calculate(BigDecimal commission, BigDecimal spend, BigDecimal pending,
+record BonusDailyBudget(BigDecimal cap, BigDecimal roas, BigDecimal remainingPending,
+                        BonusPendingWindow.Pace pace, boolean platformLimited) {
+    static BonusDailyBudget calculate(BigDecimal commission, BigDecimal spend, BonusPendingWindow pending,
                                       BonusRiskSettings.Policy policy) {
         BigDecimal room = policy.getOfferPendingUsd() == null ? null
-                : policy.getOfferPendingUsd().subtract(pending).max(ZERO);
+                : policy.getOfferPendingUsd().subtract(pending.outstanding()).max(ZERO);
+        var pace = pending.pace(policy.getOfferPendingUsd());
         BigDecimal roas = null;
         BigDecimal cap = TEN;
         if (commission.signum() > 0 && spend.signum() > 0) {
             roas = commission.divide(spend, 6, RoundingMode.HALF_UP);
             BigDecimal scaled = TEN.multiply(commission).divide(spend, 2, RoundingMode.DOWN);
             // No explicit pending ceiling: poor returns can reduce the cap but never justify scaling up.
-            cap = room == null ? scaled.min(TEN)
-                    : scaled.min(room.multiply(spend).divide(commission, 2, RoundingMode.DOWN));
+            cap = pace == null ? scaled.min(TEN) : scaled.min(pace.dailySpend(spend, commission));
         }
         if (room != null && room.signum() == 0) cap = ZERO;
         if (policy.getPlatformDailyUsd() != null) cap = cap.min(policy.getPlatformDailyUsd());
         // Retain a tighter legacy ceiling until the owner explicitly saves the new form.
         if (policy.getOfferDailyUsd() != null) cap = cap.min(policy.getOfferDailyUsd());
-        return new BonusDailyBudget(cap, roas, room);
+        return new BonusDailyBudget(cap, roas, room, pace, false);
+    }
+
+    // Share one platform allowance across active offers, rather than granting it to each offer.
+    BonusDailyBudget share(BonusPendingWindow.Pace platform, BigDecimal plannedCost, BigDecimal totalProjected) {
+        if (totalProjected.multiply(BigDecimal.valueOf(platform.days())).compareTo(platform.available()) <= 0) {
+            return this;
+        }
+        BigDecimal reduced = platform.dailySpend(plannedCost, totalProjected);
+        return new BonusDailyBudget(cap.min(reduced), roas, remainingPending, platform, true);
     }
 
     BigDecimal target(BigDecimal localBudget, BigDecimal offerBudgetUsd) {

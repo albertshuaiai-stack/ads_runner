@@ -554,6 +554,10 @@ public class AdsAdvisorService {
     // orderTime 可能是秒/毫秒时间戳、紧凑数字或各种日期字符串, 联盟平台格式不统一
     // order time may be epoch seconds/millis, compact digits or various date strings; networks are inconsistent
     static LocalDate orderDate(String orderTime) {
+        return orderDate(orderTime, ZoneId.systemDefault());
+    }
+
+    static LocalDate orderDate(String orderTime, ZoneId zone) {
         if (!StringUtils.hasText(orderTime)) {
             return null;
         }
@@ -584,7 +588,7 @@ public class AdsAdvisorService {
         if (value.matches("\\d{9,13}")) {
             long epoch = Long.parseLong(value);
             Instant instant = value.length() >= 13 ? Instant.ofEpochMilli(epoch) : Instant.ofEpochSecond(epoch);
-            return instant.atZone(ZoneId.systemDefault()).toLocalDate();
+            return instant.atZone(zone).toLocalDate();
         }
         if (value.length() >= 10) {
             try {

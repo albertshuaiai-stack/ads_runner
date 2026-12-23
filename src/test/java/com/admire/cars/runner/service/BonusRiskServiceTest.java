@@ -128,12 +128,72 @@ class BonusRiskServiceTest {
         policy.setOfferPendingUsd(valueOf(100));
         var limit = run(false, row).budgets().get(0);
         assertEquals(0, valueOf(2).compareTo(limit.roas()));
-        assertEquals(0, valueOf(20).compareTo(limit.target()));
+        assertEquals(45, limit.paceDays());
+        assertEquals(0, new BigDecimal("0.77").compareTo(limit.target())); // 70 / 45 / 2, no known release dates
         policy.setOfferPendingUsd(valueOf(35));
-        assertEquals(0, new BigDecimal("2.50").compareTo(run(false, row).budgets().get(0).target()));
+        assertEquals(0, new BigDecimal("0.05").compareTo(run(false, row).budgets().get(0).target()));
         policy.setOfferPendingUsd(valueOf(30));
         assertTrue(run(false, row).budgets().isEmpty());
         assertEquals(2, run(false, row).pauses().size());
+    }
+
+    @Test
+    void budgetUsesEveryDayOfTheConfirmationWindowWithoutTreatingOverdueAsReleased() {
+        policy.setOfferPendingUsd(valueOf(1000));
+        var row = new Spend("1", "One", "USD", ZERO, valueOf(300), valueOf(100));
+        var pending = order("a", "5994", "Pending", "700");
+        var approved = order("b", "5994", "Approved", "200");
+        when(orders.findByAdsOwner(OWNER)).thenReturn(List.of(pending, approved));
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        pending.setOrderTime(today.minusDays(1).toString());
+        var fresh = run(false, row).budgets().get(0);
+        assertEquals(44, fresh.paceDays());
+        assertEquals(new BigDecimal("2.27"), fresh.capUsd()); // 300 / 44 / 3
+        pending.setOrderTime(today.minusDays(40).toString());
+        var mature = run(false, row).budgets().get(0);
+        assertEquals(45, mature.paceDays());
+        assertEquals(new BigDecimal("7.40"), mature.capUsd()); // 1000 / 45 / 3
+        assertEquals(valueOf(300), mature.remainingPendingUsd());
+        for (String date : List.of(today.minusDays(45).toString(), today.minusDays(46).toString(),
+                today.plusDays(1).toString(), "invalid")) {
+            pending.setOrderTime(date);
+            assertEquals(new BigDecimal("2.22"), run(false, row).budgets().get(0).capUsd());
+        }
+        pending.setOrderTime(today.minusDays(40).toString());
+        policy.setAdvanceUsd(valueOf(300));
+        assertEquals(3, run(false, row).pauses().size()); // predicted release never offsets the cash limit
+    }
+
+    @Test
+    void staggeredOrdersConstrainAnIntermediateDayAndSpendAtTheCapPauses() {
+        policy.setOfferPendingUsd(valueOf(1000));
+        var first = order("1", "5994", "Pending", "50");
+        var second = order("2", "5994", "Pending", "850");
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        first.setOrderTime(today.minusDays(40).toString());
+        second.setOrderTime(today.minusDays(5).toString());
+        when(orders.findByAdsOwner(OWNER)).thenReturn(List.of(first, second));
+        var budget = run(false, new Spend("1", "One", "USD", ZERO, valueOf(300), TEN)).budgets().get(0);
+        assertEquals(40, budget.paceDays());
+        assertEquals(new BigDecimal("3.750000"), budget.pendingPaceUsd());
+        assertEquals(new BigDecimal("1.25"), budget.capUsd()); // day 40: (100 + 50) / 40 / 3
+        assertEquals(2, run(false, new Spend("1", "One", "USD", budget.capUsd(), valueOf(300), TEN)).pauses().size());
+        assertTrue(store.holds(OWNER, false).isEmpty());
+    }
+
+    @Test
+    void platformForecastIsSharedOnceAndUnmappedPendingStillOccupiesRoom() {
+        policy.setPlatformPendingUsd(valueOf(1000));
+        when(orders.findByAdsOwner(OWNER)).thenReturn(List.of(
+                order("a", "5994", "Approved", "20"), order("b", "77", "Approved", "10"),
+                order("c", null, "Pending", "550")));
+        var result = run(false, new Spend("1", "One", "USD", ZERO, TEN, TEN),
+                new Spend("2", "Other", "USD", ZERO, TEN, TEN));
+        assertEquals(2, result.budgets().size());
+        for (var budget : result.budgets()) {
+            assertTrue(budget.platformLimited());
+            assertEquals(new BigDecimal("3.33"), budget.capUsd()); // total new pending = 3.33 * (2 + 1) <= 450 / 45
+        }
     }
 
     @Test

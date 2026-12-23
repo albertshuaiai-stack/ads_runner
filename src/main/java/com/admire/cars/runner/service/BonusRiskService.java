@@ -39,7 +39,8 @@ public class BonusRiskService {
     public record Snapshot(boolean apply, String zone, LocalDate day, List<Spend> spend) {}
     public record Pause(String campaignName, String offerId, String state, String reason) {}
     public record Budget(String campaignName, String id, String offerId, String currency, BigDecimal target,
-                         BigDecimal capUsd, BigDecimal roas, BigDecimal remainingPendingUsd) {}
+                         BigDecimal capUsd, BigDecimal roas, BigDecimal remainingPendingUsd,
+                         BigDecimal pendingPaceUsd, Integer paceDays, boolean platformLimited) {}
     record Evaluation(boolean enabled, List<Pause> pauses, Map<String, Hold> holds, List<Budget> budgets) {}
 
     private final BonusRiskConfig settings;
@@ -94,7 +95,9 @@ public class BonusRiskService {
             }
         }
         otherNetworks.forEach(campaigns::remove);
-        Map<String, BigDecimal> pending = new HashMap<>();
+        Map<String, BonusPendingWindow> pending = new HashMap<>();
+        var platform = new BonusPendingWindow();
+        LocalDate today = LocalDate.now(policy.getZone());
         Map<String, BigDecimal> commissions = new HashMap<>();
         Map<String, String> breaches = new LinkedHashMap<>();
         for (AdsNormalPostBack order : orders.findByAdsOwner(owner)) {
@@ -106,10 +109,17 @@ public class BonusRiskService {
             if (order.getUserCommissionAmount() != null) {
                 BigDecimal amount = order.getUserCommissionAmount().max(ZERO);
                 commissions.merge(offer, amount, BigDecimal::add);
-                if ("PENDING".equals(status)) pending.merge(offer, amount, BigDecimal::add);
+                if ("PENDING".equals(status)) {
+                    LocalDate ordered = AdsAdvisorService.orderDate(order.getOrderTime(), policy.getZone());
+                    platform.add(amount, ordered, today);
+                    if (offer != null) {
+                        pending.computeIfAbsent(offer, id -> new BonusPendingWindow()).add(amount, ordered, today);
+                    }
+                }
             }
         }
-        thresholds(breaches, pending, policy.getOfferPendingUsd(), policy.getPlatformPendingUsd(), "pending");
+        pending.forEach((offer, window) -> check(breaches, offer, window.outstanding(), policy.getOfferPendingUsd(), "pending"));
+        check(breaches, PLATFORM, platform.outstanding(), policy.getPlatformPendingUsd(), "pending");
         List<Budget> budgets = new ArrayList<>();
         if (snapshot != null) {
             Set<String> reported = new HashSet<>();
@@ -121,7 +131,8 @@ public class BonusRiskService {
                 }
             }
             if (!reported.containsAll(wanted)) throw new IllegalArgumentException("Incomplete spend snapshot");
-            budgets = checkSpend(owner, policy, snapshot, campaigns, byTask, pending, commissions, breaches);
+            budgets = checkSpend(owner, policy, snapshot, campaigns, byTask, pending, commissions, breaches,
+                    platform.pace(policy.getPlatformPendingUsd()), active);
         }
         long now = System.currentTimeMillis();
         for (var entry : breaches.entrySet()) {
@@ -166,8 +177,9 @@ public class BonusRiskService {
     }
 
     private List<Budget> checkSpend(String owner, Policy policy, Snapshot snapshot, Map<String, String> campaigns,
-                            Map<Long, String> byTask, Map<String, BigDecimal> pending,
-                            Map<String, BigDecimal> commissions, Map<String, String> breaches) {
+                            Map<Long, String> byTask, Map<String, BonusPendingWindow> pending,
+                            Map<String, BigDecimal> commissions, Map<String, String> breaches,
+                            BonusPendingWindow.Pace platformPace, Map<String, Hold> active) {
         if (snapshot.spend() == null || !policy.getZone().getId().equals(snapshot.zone())
                 || !LocalDate.now(policy.getZone()).equals(snapshot.day())) {
             throw new IllegalArgumentException("Missing spend or inconsistent risk day/time zone");
@@ -216,17 +228,37 @@ public class BonusRiskService {
         Map<String, BonusDailyBudget> caps = new HashMap<>();
         daily.forEach((offer, spent) -> {
             var limit = BonusDailyBudget.calculate(commissions.getOrDefault(offer, ZERO),
-                    offerCosts.get(offer), pending.getOrDefault(offer, ZERO), policy);
+                    offerCosts.get(offer), pending.computeIfAbsent(offer, id -> new BonusPendingWindow()), policy);
             caps.put(offer, limit);
-            check(breaches, offer, spent, limit.cap(), "daily spend");
         });
+        if (platformPace != null && !breaches.containsKey(PLATFORM)) {
+            Map<String, BigDecimal> planned = new HashMap<>();
+            BigDecimal projected = ZERO;
+            for (var entry : offerBudgets.entrySet()) {
+                String offer = entry.getKey();
+                var limit = caps.get(offer);
+                var hold = active.get(offer);
+                if (limit.roas() == null || breaches.containsKey(offer)
+                        || (hold != null && !"REVIEWED".equals(hold.state()))) continue;
+                BigDecimal cost = entry.getValue().min(limit.cap());
+                planned.put(offer, cost);
+                projected = projected.add(cost.multiply(limit.roas()));
+            }
+            for (var entry : planned.entrySet()) {
+                String offer = entry.getKey();
+                caps.put(offer, caps.get(offer).share(platformPace, entry.getValue(), projected));
+            }
+        }
+        daily.forEach((offer, spent) -> check(breaches, offer, spent, caps.get(offer).cap(), "daily spend"));
         List<Budget> result = new ArrayList<>();
         for (Spend row : snapshot.spend()) {
             String offer = campaigns.get(key(row.name()));
             if (offer == null || row.budget() == null) continue;
             var limit = caps.get(offer);
+            var pace = limit.pace();
             result.add(new Budget(row.name(), row.id(), offer, row.currency(),
-                    limit.target(row.budget(), offerBudgets.get(offer)), limit.cap(), limit.roas(), limit.remainingPending()));
+                    limit.target(row.budget(), offerBudgets.get(offer)), limit.cap(), limit.roas(), limit.remainingPending(),
+                    pace == null ? null : pace.dailyUsd(), pace == null ? null : pace.days(), limit.platformLimited()));
         }
         return result;
     }
@@ -240,14 +272,6 @@ public class BonusRiskService {
 
     private static BigDecimal total(Map<String, BigDecimal> values) {
         return values.values().stream().reduce(ZERO, BigDecimal::add);
-    }
-
-    private static void thresholds(Map<String, String> breaches, Map<String, BigDecimal> values,
-                                   BigDecimal offerCap, BigDecimal platformCap, String label) {
-        values.forEach((scope, value) -> {
-            if (scope != null) check(breaches, scope, value, offerCap, label);
-        });
-        check(breaches, PLATFORM, total(values), platformCap, label);
     }
 
     private static void check(Map<String, String> breaches, String scope, BigDecimal amount,

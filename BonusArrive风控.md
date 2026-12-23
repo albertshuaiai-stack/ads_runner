@@ -15,7 +15,10 @@
 ### 自动日额度与禁投比例
 
 - 同一 Offer 跨系列、跨账户共用日额度。未出单或缺少正佣金、有效花费时为 **$10**。有数据后，毛 ROAS =（Approved + Pending 佣金）÷ 累计广告费，含能匹配该 Offer 的历史花费，不含拒单佣金。这是估算回报，不是已收回的现金。
-- 日额度取 `10 × ROAS` 和 `（单个 Offer Pending 上限 − 当前 Pending）÷ ROAS` 中较小值，向下取到美分。例：ROAS 为 2，Pending 还剩 $12 空间，日额度为 `min(20, 6) = $6`。未设单个 Offer Pending 上限时，最多 $10；平台日上限更低时以更低值为准。Pending 达线优先暂停。
+- **按 45 天确认周期控制日预算**。先用每笔 Pending 的下单日估算确认日。对未来第 1～45 天逐天计算 `（当前剩余额度 + 该天开始前预计释放的佣金）÷ 天数`，取最小值作为每日可新增 Pending，再除以毛 ROAS，向下取到美分。仍受 `10 × ROAS`、平台每日花费等更低上限约束。未设单个 Offer Pending 上限时，最多 $10。
+- 例：上限 $1,000、Pending $700、毛 ROAS 为 3。若订单都是昨天生成的，预计还需 44 天，日预算最多 `300 ÷ 44 ÷ 3 = $2.27`；若都已有 40 天账龄，5 天后预计周转，日预算最多 `1000 ÷ 45 ÷ 3 = $7.40`。若到期仍未确认，按仍被占用计算，日预算最多 `300 ÷ 45 ÷ 3 = $2.22`。
+- 45 天是确认周期假设，不是到账日。当天、日期缺失、未来日期及逾期仍 Pending 的订单占用全额，不预支其释放。估算只用于分配预算，不改变当前 Pending、现金到账或拒单状态。实际 Pending 达线优先暂停。
+- 若设平台 Pending 上限，再按同一方法计算全平台可新增 Pending，包含无法归属的待确认金额。若在投且有可用 ROAS 的 Offer 合计预计超出额度，按各自计划花费等比例下调，不重复分配平台额度。未出单的 Offer 无法预测新增佣金，仍按首单前规则和实际触线保护执行。
 - 在投系列的日预算合计超过额度时，按当前预算占比分摊，折回账户币种向下取整。仅下调，绝不补涨。共享预算、非日预算、低于可用货币单位或写后校验失败需要人工处理，查看 `budget check failed`。已受限系列优先暂停，不改预算。实际花费触线仍走临停和人工复核，不因跨日自动恢复。
 - **永久禁投比例**：同 Offer 窗口内去重新转拒笔数 ÷（该笔数 + 仍在 Pending 的不同订单数）。在新转拒时判断，当前订单只计一次。首笔临停；至少 2 笔且比例达到设定值才永久锁定。例如 2 笔转拒、8 笔仍待确认，比例为 20%。留空只临停。旧草稿会保留其他金额，但不把笔数换算成百分比。旧后台设置在重新保存前保留原笔数规则和更低的固定上限。
 
@@ -46,7 +49,7 @@ ads.bonus-risk.owners[example-owner].settled-usd=0
 
 ## 2. 在 Google Ads 执行
 
-1. 先在测试环境打开 owner 配置。保持三个开关均为 `false`。预览核对 `would lower budget`、`capUSD`、`ROAS`、`pendingRoomUSD`、`would pause`、系列名及 Offer ID。Google 原生预览不提交资金锁定，不执行真实降预算或暂停。看到 `risk checks disabled` 表示后台未启用。
+1. 先在测试环境打开 owner 配置。保持三个开关均为 `false`。预览核对 `would lower budget`、`capUSD`、`ROAS`、`pendingRoomUSD`、`would pause`、系列名及 Offer ID。`paceScope` 表示预算受单 Offer 还是平台周转约束，`pendingPerDayUSD` 是该范围每日可新增佣金，`limitingDays` 是最紧的预测区间天数，并非预计到账天数。Google 原生预览不提交资金锁定，不执行真实降预算或暂停。看到 `risk checks disabled` 表示后台未启用。
 2. 确认无误且获准后，在完整 MCC 的 Google Ads 脚本中安排每日运行。`APPLY_BUDGET_CAPS = true` 允许降低超额预算，`APPLY_RISK_PAUSES = true` 允许实际暂停。建议同时使用；只开降预算不会处理已触线的暂停指令。保持 `APPLY_CHANGES = false` 避免改动广告组。风控不受每次 25 个配置的限制。Google Ads 平均每日预算不是单日实际花费的硬上限。
 3. 实跑会保存资金触线状态。脚本调用 `campaign.pause()` 后复查，回写 `PAUSED` 或 `FAILED`。已有暂停不重复写；预览标 `PREVIEW`。有配置的系列查 `/api/ads-sync`，没有同步配置的看脚本日志和服务端 `ADS_SYNC_NO_CONFIG_RESULT`。失败后修正并复跑，核实 Google Ads 实际状态。
 
