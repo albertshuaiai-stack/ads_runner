@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8"?>
 <databaseChangeLog
         xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -202,6 +202,9 @@
 
     <!-- Repair historical SHIFT_LINK landing_page_url values that no longer match full_url -->
     <include file="db/changelog/db.changelog-090-shift-link-landing-base-repair.xml"/>
+
+    <include file="db/changelog/db.changelog-091-bonus-risk.xml"/>
+    <include file="db/changelog/db.changelog-092-bonus-policy.xml"/>
 
 </databaseChangeLog>
 

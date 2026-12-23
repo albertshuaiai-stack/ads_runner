@@ -49,7 +49,8 @@ import java.util.concurrent.atomic.AtomicReference;
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.jpa.hibernate.ddl-auto=create-drop",
-        "spring.liquibase.enabled=false",
+        "spring.liquibase.enabled=true",
+        "spring.liquibase.change-log=classpath:db/changelog/db.changelog-bonus-risk.xml",
         "spring.quartz.job-store-type=memory",
         "jwt.secret=test-secret",
         "jwt.expiration-seconds=60"
@@ -96,6 +97,33 @@ public class AuthIntegrationTest {
         webTestClient = WebTestClient.bindToServer()
                 .baseUrl("http://localhost:" + port)
                 .build();
+    }
+
+    @Test
+    public void bonusRiskConfigRequiresLoginAndUsesTheAuthenticatedOwner() {
+        String url = "/api/ads-sync/risk/config";
+        webTestClient.get().uri(url).exchange().expectStatus().isUnauthorized();
+        User user = new User();
+        user.setUserName("riskowner");
+        user.setUserEmail("riskowner@example.com");
+        user.setUserPhoneNumber("7100000099");
+        user.setUserPassword("pass123");
+        webTestClient.post().uri("/api/users/register").bodyValue(user).exchange().expectStatus().isCreated();
+        String token = webTestClient.post().uri("/api/auth/login")
+                .bodyValue(Map.of("loginId", user.getUserEmail(), "password", "pass123"))
+                .exchange().expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody().get("amToken").toString();
+        webTestClient.get().uri(url).header("AMtoken", token).exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.owner").isEqualTo("7100000099").jsonPath("$.rules.enabled").isEqualTo(false);
+        var rules = Map.of("enabled", false, "platformDailyUsd", "10.25", "zone", "UTC", "blockedOffers", List.of(),
+                "openingCostUsd", "0", "settledUsd", "0", "windowHours", 24);
+        webTestClient.put().uri(url + "?adsOwner=another").header("AMtoken", token)
+                .bodyValue(Map.of("owner", "another", "revision", 0, "rules", rules))
+                .exchange().expectStatus().isBadRequest();
+        webTestClient.put().uri(url).header("AMtoken", token)
+                .bodyValue(Map.of("owner", "7100000099", "revision", 0, "rules", rules))
+                .exchange().expectStatus().isOk().expectBody().jsonPath("$.revision").isEqualTo(1);
+        webTestClient.get().uri(url).header("AMtoken", token).exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.rules.platformDailyUsd").isEqualTo(10.25);
     }
 
     @Test

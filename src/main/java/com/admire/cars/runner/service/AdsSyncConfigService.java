@@ -32,15 +32,19 @@ public class AdsSyncConfigService {
     private final PostBackAttributionService attributionService;
     private final UserService userService;
     private final ObjectMapper objectMapper;
+    private final BonusRiskService riskService;
+    private final BonusRiskStore riskStore;
 
     public AdsSyncConfigService(AdsSyncConfigRepository repository,
                                 PostBackAttributionService attributionService,
                                 UserService userService,
-                                ObjectMapper objectMapper) {
+                                ObjectMapper objectMapper, BonusRiskService riskService, BonusRiskStore riskStore) {
         this.repository = repository;
         this.attributionService = attributionService;
         this.userService = userService;
         this.objectMapper = objectMapper;
+        this.riskService = riskService;
+        this.riskStore = riskStore;
     }
 
     public record SyncResultItem(
@@ -105,8 +109,9 @@ public class AdsSyncConfigService {
 
     // 脚本带上本账户系列名, 只返回有配置且系列还在账户里的条目
     // The script sends its campaign names; only configs that match an account campaign are returned
-    @Transactional(readOnly = true)
-    public Map<String, Object> fetchForScript(String apiKey, Collection<String> campaignNames) {
+    @Transactional
+    public Map<String, Object> fetchForScript(String apiKey, Collection<String> campaignNames,
+                                              BonusRiskService.Snapshot risk) {
         User user = userService.getEnabledUserByApiKey(apiKey);
         String owner = user.getUserPhoneNumber();
         Set<String> wanted = new HashSet<>();
@@ -118,7 +123,15 @@ public class AdsSyncConfigService {
             }
         }
         List<Map<String, Object>> campaigns = new ArrayList<>();
-        for (AdsSyncConfig row : repository.findByAdsOwnerOrderByCampaignNameAsc(owner)) {
+        var configs = repository.findByAdsOwnerOrderByCampaignNameAsc(owner);
+        if (wanted.isEmpty()) {
+            configs.forEach(row -> wanted.add(BonusRiskService.key(row.getCampaignName())));
+        }
+        var decision = riskService.evaluate(owner, wanted, configs, risk);
+        Set<String> blocked = new HashSet<>();
+        decision.pauses().forEach(p -> blocked.add(p.campaignName()));
+        for (AdsSyncConfig row : configs) {
+            if (blocked.contains(BonusRiskService.key(row.getCampaignName()))) continue;
             if (!wanted.isEmpty() && !wanted.contains(row.getCampaignName().trim().toLowerCase(Locale.ROOT))) {
                 continue;
             }
@@ -132,7 +145,22 @@ public class AdsSyncConfigService {
             campaigns.add(item);
         }
         log.info("ADS_SYNC_FETCH owner={} wanted={} returned={}", owner, wanted.isEmpty() ? "all" : wanted.size(), campaigns.size());
-        return Map.of("campaigns", campaigns);
+        return Map.of("campaigns", campaigns, "riskEnabled", decision.enabled(),
+                "pauses", decision.pauses(), "budgets", decision.budgets());
+    }
+
+    @Transactional(readOnly = true)
+    public Object riskHolds(String adsOwner, Long userId) {
+        String owner = attributionService.resolveOwnerForWrite(adsOwner, userId);
+        return riskStore.holds(owner, false).values();
+    }
+
+    @Transactional
+    public Object reviewHold(String adsOwner, Long userId, String scope, long changedMs) {
+        String owner = attributionService.resolveOwnerForWrite(adsOwner, userId);
+        riskStore.review(owner, scope, changedMs);
+        log.info("BONUS_RISK_REVIEW userId={} scope={} previousVersion={}", userId, scope, changedMs);
+        return Map.of("state", "REVIEWED", "scope", scope);
     }
 
     @Transactional
@@ -148,7 +176,7 @@ public class AdsSyncConfigService {
         int updated = 0;
         LocalDateTime now = LocalDateTime.now();
         for (AdsSyncConfig row : repository.findByAdsOwnerOrderByCampaignNameAsc(owner)) {
-            SyncResultItem result = byName.get(row.getCampaignName().trim().toLowerCase(Locale.ROOT));
+            SyncResultItem result = byName.remove(row.getCampaignName().trim().toLowerCase(Locale.ROOT));
             if (result == null) {
                 continue;
             }
@@ -156,7 +184,7 @@ public class AdsSyncConfigService {
             String message = truncate(result.message(), 500);
             if (preview) {
                 row.setLastSyncStatus("PREVIEW");
-                row.setLastSyncMessage("preview: " + (message == null ? "" : message));
+                row.setLastSyncMessage(truncate("preview: " + (message == null ? "" : message), 500));
             } else {
                 row.setLastSyncStatus(status);
                 row.setLastSyncMessage(message);
@@ -164,14 +192,21 @@ public class AdsSyncConfigService {
             row.setLastSyncAt(now);
             updated++;
         }
-        log.info("ADS_SYNC_RESULTS owner={} preview={} received={} updated={}", owner, preview, byName.size(), updated);
-        return Map.of("received", byName.size(), "updated", updated, "preview", preview);
+        // Normal campaigns without an ad-group payload can still require pausing. Do not create a fake payload.
+        for (SyncResultItem result : byName.values()) {
+            log.info("ADS_SYNC_NO_CONFIG_RESULT owner={} preview={} campaign={} status={} message={}",
+                    owner, preview, truncate(result.campaignName(), 128), normalizeStatus(result.status()),
+                    truncate(result.message(), 500));
+        }
+        int received = byName.size() + updated;
+        log.info("ADS_SYNC_RESULTS owner={} preview={} received={} updated={}", owner, preview, received, updated);
+        return Map.of("received", received, "updated", updated, "preview", preview);
     }
 
     static String normalizeStatus(String status) {
         String value = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
         return switch (value) {
-            case "APPLIED", "SKIPPED", "FAILED", "PARTIAL" -> value;
+            case "APPLIED", "SKIPPED", "FAILED", "PARTIAL", "PAUSED" -> value;
             default -> "FAILED";
         };
     }

@@ -2,6 +2,8 @@ package com.admire.cars.runner.controller;
 
 import com.admire.cars.runner.service.AdsSyncConfigService;
 import com.admire.cars.runner.service.AdsSyncConfigService.SyncResultItem;
+import com.admire.cars.runner.service.BonusRiskConfig;
+import com.admire.cars.runner.service.BonusRiskService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -9,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -26,15 +29,17 @@ import java.util.Map;
 public class AdsSyncConfigController {
 
     private final AdsSyncConfigService service;
+    private final BonusRiskService riskService;
 
-    public AdsSyncConfigController(AdsSyncConfigService service) {
+    public AdsSyncConfigController(AdsSyncConfigService service, BonusRiskService riskService) {
         this.service = service;
+        this.riskService = riskService;
     }
 
     public record ImportRequest(String generatedAt, List<Map<String, Object>> campaigns) {
     }
 
-    public record FetchRequest(List<String> campaigns) {
+    public record FetchRequest(List<String> campaigns, BonusRiskService.Snapshot risk) {
     }
 
     public record ResultRequest(Boolean preview, List<SyncResultItem> results) {
@@ -58,7 +63,37 @@ public class AdsSyncConfigController {
     public ResponseEntity<?> scriptFetch(@RequestParam(value = "api_key", required = false) String apiKey,
                                          @RequestBody(required = false) FetchRequest body) {
         return run("script fetch", () -> service.fetchForScript(requireKey(apiKey),
-                body == null || body.campaigns() == null ? List.of() : body.campaigns()));
+                body == null || body.campaigns() == null ? List.of() : body.campaigns(),
+                body == null ? null : body.risk()));
+    }
+
+    @GetMapping("/api/ads-sync/risk/config")
+    public ResponseEntity<?> getRiskConfig(@RequestParam(required = false) String adsOwner, HttpServletRequest request) {
+        return run("risk config", () -> riskService.getConfig(adsOwner, userId(request)));
+    }
+
+    @PutMapping("/api/ads-sync/risk/config")
+    public ResponseEntity<?> saveRiskConfig(@RequestParam(required = false) String adsOwner,
+                                            @RequestBody BonusRiskConfig.Config body, HttpServletRequest request) {
+        return run("save risk config", () -> riskService.saveConfig(adsOwner, userId(request), body));
+    }
+
+    @GetMapping("/api/ads-sync/risk")
+    public ResponseEntity<?> risk(@RequestParam(required = false) String adsOwner, HttpServletRequest request) {
+        return run("risk", () -> service.riskHolds(adsOwner, userId(request)));
+    }
+
+    public record ReviewRequest(String scope, long changedMs, boolean permissionConfirmed) {}
+
+    @PostMapping("/api/ads-sync/risk/review")
+    public ResponseEntity<?> review(@RequestParam(required = false) String adsOwner,
+                                    @RequestBody ReviewRequest body, HttpServletRequest request) {
+        return run("review", () -> {
+            if (!body.permissionConfirmed() || !StringUtils.hasText(body.scope())) {
+                throw new IllegalArgumentException("scope and permission confirmation required");
+            }
+            return service.reviewHold(adsOwner, userId(request), body.scope(), body.changedMs());
+        });
     }
 
     @PostMapping("/api/script/ads-sync/result")

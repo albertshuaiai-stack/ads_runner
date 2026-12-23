@@ -37,11 +37,14 @@ class AdsNormalPostBackServiceTest {
     @Mock
     private UserService userService;
 
+    @Mock
+    private BonusRiskStore riskStore;
+
     private AdsNormalPostBackService service;
 
     @BeforeEach
     void setUp() {
-        service = new AdsNormalPostBackService(adsNormalPostBackRepository, userService, userRepository);
+        service = new AdsNormalPostBackService(adsNormalPostBackRepository, userService, userRepository, riskStore);
     }
 
     @Test

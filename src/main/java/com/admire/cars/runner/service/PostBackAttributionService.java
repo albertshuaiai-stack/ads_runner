@@ -1063,7 +1063,7 @@ public class PostBackAttributionService {
     }
 
     // BonusArrive 联盟链接 ad= 即 offer ID, 其他平台按 a= / advertiserId= / ad= is the BonusArrive offer id
-    private String offerIdOf(String affiliateUrl) {
+    static String offerIdOf(String affiliateUrl) {
         String value = firstQueryParam(affiliateUrl, "ad", "a", "advertiserid");
         return StringUtils.hasText(value) ? value : null;
     }
@@ -1231,7 +1231,7 @@ public class PostBackAttributionService {
         return advertiser.contains(campaign) || campaign.contains(advertiser);
     }
 
-    private String firstQueryParam(String url, String... names) {
+    private static String firstQueryParam(String url, String... names) {
         for (String name : names) {
             String value = extractQueryParam(url, name);
             if (StringUtils.hasText(value)) {
@@ -1241,7 +1241,7 @@ public class PostBackAttributionService {
         return null;
     }
 
-    private String extractQueryParam(String url, String name) {
+    private static String extractQueryParam(String url, String name) {
         if (!StringUtils.hasText(url)) {
             return null;
         }

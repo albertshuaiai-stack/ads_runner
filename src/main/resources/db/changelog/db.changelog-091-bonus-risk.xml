@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+    <changeSet id="091-bonus-risk" author="ads">
+        <!-- No backfill: an existing rejection has no reliable transition time. -->
+        <sql>
+            CREATE TABLE ADS_BONUS_REJECTION (
+                ADS_OWNER VARCHAR(64) NOT NULL,
+                OFFER_ID VARCHAR(64) NOT NULL,
+                ORDER_NO VARCHAR(128) NOT NULL,
+                EVENT_MS BIGINT NOT NULL,
+                PRIMARY KEY (ADS_OWNER, OFFER_ID, ORDER_NO)
+            );
+            CREATE INDEX IDX_BONUS_WINDOW ON ADS_BONUS_REJECTION (ADS_OWNER, OFFER_ID, EVENT_MS);
+            CREATE TABLE ADS_BONUS_HOLD (
+                ADS_OWNER VARCHAR(64) NOT NULL,
+                SCOPE_ID VARCHAR(64) NOT NULL,
+                HOLD_STATE VARCHAR(16) NOT NULL,
+                REASON VARCHAR(255) NOT NULL,
+                CHANGED_MS BIGINT NOT NULL,
+                PRIMARY KEY (ADS_OWNER, SCOPE_ID)
+            );
+        </sql>
+    </changeSet>
+</databaseChangeLog>

@@ -43,6 +43,7 @@ public class AdsNormalInfoService {
     private final UserRepository userRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final NormalLaunchService normalLaunchService;
+    private final BonusRiskStore riskStore;
 
     // 列表可排序的字段, 空值总排最后 / sortable list fields; empty values always go last
     public static final java.util.Set<String> SORTABLE_FIELDS = java.util.Set.of("overallRank", "platformRank", "googleAdsLaunched");
@@ -51,16 +52,19 @@ public class AdsNormalInfoService {
             AdsNormalInfoRepository adsNormalInfoRepository,
             UserRepository userRepository,
             ApplicationEventPublisher eventPublisher,
-            NormalLaunchService normalLaunchService) {
+            NormalLaunchService normalLaunchService,
+            BonusRiskStore riskStore) {
         this.adsNormalInfoRepository = adsNormalInfoRepository;
         this.userRepository = userRepository;
         this.eventPublisher = eventPublisher;
         this.normalLaunchService = normalLaunchService;
+        this.riskStore = riskStore;
     }
 
     public AdsNormalInfo create(AdsNormalInfo adsNormalInfo, Long currentUserId) {
         adsNormalInfo.setAdsOwner(resolveAdsOwner(currentUserId));
         validateAndNormalize(adsNormalInfo);
+        riskStore.checkLaunch(adsNormalInfo);
         adsNormalInfo.setOverallRank(normalizeRank(adsNormalInfo.getOverallRank()));
         adsNormalInfo.setPlatformRank(normalizeRank(adsNormalInfo.getPlatformRank()));
         if (adsNormalInfo.getOverallRank() != null || adsNormalInfo.getPlatformRank() != null) {
@@ -175,6 +179,9 @@ public class AdsNormalInfoService {
         applyLaunchMode(existing, updateData.getGoogleAdsLaunchedMode());
 
         validateAndNormalize(existing);
+        if ("RUNNING".equalsIgnoreCase(existing.getStatus())) {
+            riskStore.checkLaunch(existing);
+        }
         existing.setUpdateDate(LocalDateTime.now());
         AdsNormalInfo saved = adsNormalInfoRepository.save(existing);
         publishAutoTaskRegistration(saved);

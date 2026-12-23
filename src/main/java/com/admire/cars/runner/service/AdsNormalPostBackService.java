@@ -35,11 +35,14 @@ public class AdsNormalPostBackService {
     private final UserService userService;
 
     private final UserRepository userRepository;
+    private final BonusRiskStore riskStore;
 
-    public AdsNormalPostBackService(AdsNormalPostBackRepository adsNormalPostBackRepository, UserService userService, UserRepository userRepository) {
+    public AdsNormalPostBackService(AdsNormalPostBackRepository adsNormalPostBackRepository, UserService userService,
+                                    UserRepository userRepository, BonusRiskStore riskStore) {
         this.adsNormalPostBackRepository = adsNormalPostBackRepository;
         this.userService = userService;
         this.userRepository = userRepository;
+        this.riskStore = riskStore;
     }
 
     public AdsNormalPostBack create(AdsNormalPostBack adsNormalPostBack, String apiKey) {
@@ -60,9 +63,14 @@ public class AdsNormalPostBackService {
         // refresh business fields on status updates; a pending postback without sub_id stays unattributed,
         // and saving the incoming entity would also wipe the attribution columns
         AdsNormalPostBack existing = existingOpt.get();
+        riskStore.onUpdate(existing, adsNormalPostBack, System.currentTimeMillis());
         existing.setStatus(adsNormalPostBack.getStatus());
-        existing.setAffiliateSite(adsNormalPostBack.getAffiliateSite());
-        existing.setAdvertiserShopId(adsNormalPostBack.getAdvertiserShopId());
+        if (StringUtils.hasText(adsNormalPostBack.getAffiliateSite())) {
+            existing.setAffiliateSite(adsNormalPostBack.getAffiliateSite());
+        }
+        if (StringUtils.hasText(adsNormalPostBack.getAdvertiserShopId())) {
+            existing.setAdvertiserShopId(adsNormalPostBack.getAdvertiserShopId());
+        }
         existing.setAdvertiserShopName(adsNormalPostBack.getAdvertiserShopName());
         existing.setSignId(adsNormalPostBack.getSignId());
         existing.setOrderTime(adsNormalPostBack.getOrderTime());
