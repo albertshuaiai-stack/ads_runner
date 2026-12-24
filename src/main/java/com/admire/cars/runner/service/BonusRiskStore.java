@@ -63,7 +63,9 @@ public class BonusRiskStore {
 
     // Called inside the order-update transaction, before the old status is overwritten.
     void onUpdate(AdsNormalPostBack before, AdsNormalPostBack after, long now) {
-        if (!"Pending".equalsIgnoreCase(before.getStatus()) || !"Rejected".equalsIgnoreCase(after.getStatus())
+        // Same status buckets as the budget evaluation, so "Declined" or "Invalid" also count as rejections.
+        if (!"PENDING".equals(AdsAdvisorService.statusBucket(before.getStatus()))
+                || !"REJECTED".equals(AdsAdvisorService.statusBucket(after.getStatus()))
                 || !"BonusArrive".equalsIgnoreCase(before.getAffiliateSite())
                 || (StringUtils.hasText(after.getAffiliateSite()) && !"BonusArrive".equalsIgnoreCase(after.getAffiliateSite()))) {
             return;
@@ -115,12 +117,13 @@ public class BonusRiskStore {
         // onUpdate runs before the current order is written. Exclude it and any replayed order by ID.
         Set<String> remaining = new HashSet<>();
         db.query("""
-                SELECT p.ORDER_NO, p.ADVERTISER_SHOP_ID, t.AFFILITE_URL
+                SELECT p.ORDER_NO, p.ADVERTISER_SHOP_ID, t.AFFILITE_URL, p.STATUS
                 FROM ADS_NORMAL_POST_BACK p LEFT JOIN ADS_NORMAL_INFO t
                 ON t.ID=p.NORMAL_ADS_ID AND t.ADS_OWNER=p.ADS_OWNER AND LOWER(t.PLATFORM_NAME)='bonusarrive'
-                WHERE p.ADS_OWNER=? AND LOWER(p.AFFILIATE_SITE)='bonusarrive' AND LOWER(p.STATUS)='pending'
+                WHERE p.ADS_OWNER=? AND LOWER(p.AFFILIATE_SITE)='bonusarrive'
                 AND (p.ADVERTISER_SHOP_ID=? OR p.ADVERTISER_SHOP_ID IS NULL OR p.ADVERTISER_SHOP_ID='')
                 """, rs -> {
+            if (!"PENDING".equals(AdsAdvisorService.statusBucket(rs.getString(4)))) return;
             String id = rs.getString(1);
             String shop = rs.getString(2);
             if (!StringUtils.hasText(shop)) shop = PostBackAttributionService.offerIdOf(rs.getString(3));

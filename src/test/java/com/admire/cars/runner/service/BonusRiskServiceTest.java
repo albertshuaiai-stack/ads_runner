@@ -105,8 +105,8 @@ class BonusRiskServiceTest {
         var other = new Spend("3", "Other", "USD", ZERO, ZERO, valueOf(4));
         var result = run(false, one, two, other);
         assertEquals(3, result.budgets().size());
-        assertEquals(0, valueOf(50).compareTo(result.budgets().get(0).target()));
-        assertEquals(0, valueOf(3).compareTo(result.budgets().get(1).target()));
+        assertEquals(0, valueOf(40).compareTo(result.budgets().get(0).target())); // 20 USD > 10, lowered to 8 USD
+        assertEquals(0, new BigDecimal("2.4").compareTo(result.budgets().get(1).target()));
         assertEquals(valueOf(4), result.budgets().get(2).target());
         assertEquals(TEN, result.budgets().get(0).capUsd());
         assertNull(result.budgets().get(0).roas());
@@ -129,16 +129,17 @@ class BonusRiskServiceTest {
         var limit = run(false, row).budgets().get(0);
         assertEquals(0, valueOf(2).compareTo(limit.roas()));
         assertEquals(45, limit.paceDays());
-        assertEquals(0, new BigDecimal("0.77").compareTo(limit.target())); // 70 / 45 / 2, no known release dates
+        assertEquals(new BigDecimal("0.77"), limit.capUsd()); // 70 / 45 / 2, no known release dates
+        assertEquals(0, new BigDecimal("0.616").compareTo(limit.target())); // 80% of the ceiling
         policy.setOfferPendingUsd(valueOf(35));
-        assertEquals(0, new BigDecimal("0.05").compareTo(run(false, row).budgets().get(0).target()));
+        assertEquals(0, new BigDecimal("0.04").compareTo(run(false, row).budgets().get(0).target()));
         policy.setOfferPendingUsd(valueOf(30));
         assertTrue(run(false, row).budgets().isEmpty());
         assertEquals(2, run(false, row).pauses().size());
     }
 
     @Test
-    void budgetUsesEveryDayOfTheConfirmationWindowWithoutTreatingOverdueAsReleased() {
+    void nextDecisionSetsACeilingNotATargetAndOverdueOrdersStillOccupyRoom() {
         policy.setOfferPendingUsd(valueOf(1000));
         var row = new Spend("1", "One", "USD", ZERO, valueOf(300), valueOf(100));
         var pending = order("a", "5994", "Pending", "700");
@@ -151,9 +152,27 @@ class BonusRiskServiceTest {
         assertEquals(new BigDecimal("2.27"), fresh.capUsd()); // 300 / 44 / 3
         pending.setOrderTime(today.minusDays(40).toString());
         var mature = run(false, row).budgets().get(0);
-        assertEquals(45, mature.paceDays());
-        assertEquals(new BigDecimal("7.40"), mature.capUsd()); // 1000 / 45 / 3
+        assertEquals(5, mature.paceDays());
+        assertEquals(new BigDecimal("60.000000"), mature.pendingPaceUsd());
+        assertEquals(new BigDecimal("20.00"), mature.capUsd()); // 300 / 5 / 3
         assertEquals(valueOf(300), mature.remainingPendingUsd());
+        for (int current : List.of(12, 20, 25)) {
+            var budget = run(false, new Spend("1", "One", "USD", ZERO, valueOf(300), valueOf(current)))
+                    .budgets().get(0);
+            assertEquals(new BigDecimal("20.00"), budget.capUsd());
+            assertEquals(0, valueOf(current > 20 ? 16 : current).compareTo(budget.target()));
+        }
+        // After the cut to $16, a ceiling of $16 to $20 leaves it alone; only a fall below $16 edits it again.
+        for (int days : List.of(5, 6)) {
+            pending.setOrderTime(today.minusDays(45 - days).toString());
+            var budget = run(false, new Spend("1", "One", "USD", ZERO, valueOf(300), valueOf(16))).budgets().get(0);
+            assertEquals(days == 5 ? new BigDecimal("20.00") : new BigDecimal("16.66"), budget.capUsd());
+            assertEquals(0, valueOf(16).compareTo(budget.target()));
+        }
+        pending.setOrderTime(today.minusDays(38).toString());
+        var tighter = run(false, new Spend("1", "One", "USD", ZERO, valueOf(300), valueOf(16))).budgets().get(0);
+        assertEquals(new BigDecimal("14.28"), tighter.capUsd()); // 300 / 3 / 7
+        assertEquals(0, new BigDecimal("11.424").compareTo(tighter.target()));
         for (String date : List.of(today.minusDays(45).toString(), today.minusDays(46).toString(),
                 today.plusDays(1).toString(), "invalid")) {
             pending.setOrderTime(date);
@@ -165,20 +184,26 @@ class BonusRiskServiceTest {
     }
 
     @Test
-    void staggeredOrdersConstrainAnIntermediateDayAndSpendAtTheCapPauses() {
+    void staggeredOrdersUseNearestPositiveDecisionAndSpendAtTheCapPauses() {
         policy.setOfferPendingUsd(valueOf(1000));
         var first = order("1", "5994", "Pending", "50");
         var second = order("2", "5994", "Pending", "850");
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         first.setOrderTime(today.minusDays(40).toString());
         second.setOrderTime(today.minusDays(5).toString());
-        when(orders.findByAdsOwner(OWNER)).thenReturn(List.of(first, second));
+        var zero = order("3", "5994", "Pending", "0");
+        zero.setOrderTime(today.minusDays(44).toString());
+        when(orders.findByAdsOwner(OWNER)).thenReturn(List.of(second, zero, first));
         var budget = run(false, new Spend("1", "One", "USD", ZERO, valueOf(300), TEN)).budgets().get(0);
-        assertEquals(40, budget.paceDays());
-        assertEquals(new BigDecimal("3.750000"), budget.pendingPaceUsd());
-        assertEquals(new BigDecimal("1.25"), budget.capUsd()); // day 40: (100 + 50) / 40 / 3
+        assertEquals(5, budget.paceDays());
+        assertEquals(new BigDecimal("20.000000"), budget.pendingPaceUsd());
+        assertEquals(new BigDecimal("6.66"), budget.capUsd()); // 100 / 5 / 3, without pre-crediting the $50
         assertEquals(2, run(false, new Spend("1", "One", "USD", budget.capUsd(), valueOf(300), TEN)).pauses().size());
         assertTrue(store.holds(OWNER, false).isEmpty());
+        first.setOrderTime(today.minusDays(45).toString());
+        var next = run(false, new Spend("1", "One", "USD", ZERO, valueOf(300), TEN)).budgets().get(0);
+        assertEquals(40, next.paceDays());
+        assertEquals(new BigDecimal("0.83"), next.capUsd()); // overdue $50 is still pending
     }
 
     @Test
@@ -339,6 +364,14 @@ class BonusRiskServiceTest {
         store.onUpdate(order("other", "77", "Pending", "1"), order("other", "77", "Rejected", "0"), 86_400_099);
         reject("new", 86_400_100);
         assertFalse(store.holds(OWNER, false).get("5994").locked());
+    }
+
+    @Test
+    void anyRejectionWordingFromPendingIsRecordedLikeTheBudgetBuckets() {
+        store.onUpdate(order("d", "77", "pending", "3"), order("d", "77", "Declined", "0"), 10);
+        assertEquals("PAUSED", store.holds(OWNER, false).get("77").state());
+        store.onUpdate(order("e", "5994", "Pending", "3"), order("e", "5994", "Approved", "3"), 10);
+        assertNull(store.holds(OWNER, false).get("5994"));
     }
 
     @Test

@@ -38,8 +38,12 @@ record BonusDailyBudget(BigDecimal cap, BigDecimal roas, BigDecimal remainingPen
         return new BonusDailyBudget(cap.min(reduced), roas, remainingPending, platform, true);
     }
 
+    // Only a budget above the ceiling is changed, and then to 80% of it: normal overdelivery stays
+    // below the pause line, and the ceiling must fall by over 20% before the budget is edited again.
+    static final BigDecimal HEADROOM = new BigDecimal("0.8");
+
     BigDecimal target(BigDecimal localBudget, BigDecimal offerBudgetUsd) {
         if (offerBudgetUsd.compareTo(cap) <= 0) return localBudget;
-        return localBudget.multiply(cap).divide(offerBudgetUsd, 6, RoundingMode.DOWN);
+        return localBudget.multiply(cap).multiply(HEADROOM).divide(offerBudgetUsd, 6, RoundingMode.DOWN);
     }
 }
