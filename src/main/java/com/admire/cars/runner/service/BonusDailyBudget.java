@@ -8,7 +8,7 @@ import static java.math.BigDecimal.ZERO;
 
 /** USD per offer, never per campaign. Pending is exposure, not a cash receipt. */
 record BonusDailyBudget(BigDecimal cap, BigDecimal roas, BigDecimal remainingPending,
-                        BonusPendingWindow.Pace pace, boolean platformLimited) {
+                        BonusPendingWindow.Pace pace, boolean platformLimited, String reason) {
     static BonusDailyBudget calculate(BigDecimal commission, BigDecimal spend, BonusPendingWindow pending,
                                       BonusRiskSettings.Policy policy) {
         BigDecimal room = policy.getOfferPendingUsd() == null ? null
@@ -16,17 +16,25 @@ record BonusDailyBudget(BigDecimal cap, BigDecimal roas, BigDecimal remainingPen
         var pace = pending.pace(policy.getOfferPendingUsd());
         BigDecimal roas = null;
         BigDecimal cap = TEN;
+        String reason = "initial";
         if (commission.signum() > 0 && spend.signum() > 0) {
             roas = commission.divide(spend, 6, RoundingMode.HALF_UP);
             BigDecimal scaled = TEN.multiply(commission).divide(spend, 2, RoundingMode.DOWN);
             // No explicit pending ceiling: poor returns can reduce the cap but never justify scaling up.
             cap = pace == null ? scaled.min(TEN) : scaled.min(pace.dailySpend(spend, commission));
+            reason = cap.compareTo(scaled) == 0 ? "gross ROAS" : pace == null ? "no pending ceiling" : "offer pending";
         }
         if (room != null && room.signum() == 0) cap = ZERO;
-        if (policy.getPlatformDailyUsd() != null) cap = cap.min(policy.getPlatformDailyUsd());
         // Retain a tighter legacy ceiling until the owner explicitly saves the new form.
-        if (policy.getOfferDailyUsd() != null) cap = cap.min(policy.getOfferDailyUsd());
-        return new BonusDailyBudget(cap, roas, room, pace, false);
+        return new BonusDailyBudget(cap, roas, room, pace, false, reason)
+                .restrict(policy.getPlatformDailyUsd(), "platform daily")
+                .restrict(policy.getOfferDailyUsd(), "legacy offer daily");
+    }
+
+    BonusDailyBudget restrict(BigDecimal ceiling, String source) {
+        if (ceiling == null || ceiling.compareTo(cap) >= 0) return this;
+        return new BonusDailyBudget(ceiling.max(ZERO), roas,
+                remainingPending, pace, platformLimited, source);
     }
 
     // Share one platform allowance across active offers, rather than granting it to each offer.
@@ -35,7 +43,7 @@ record BonusDailyBudget(BigDecimal cap, BigDecimal roas, BigDecimal remainingPen
             return this;
         }
         BigDecimal reduced = platform.dailySpend(plannedCost, totalProjected);
-        return new BonusDailyBudget(cap.min(reduced), roas, remainingPending, platform, true);
+        return new BonusDailyBudget(cap.min(reduced), roas, remainingPending, platform, true, "platform pending");
     }
 
     // Only a budget above the ceiling is changed, and then to 80% of it: normal overdelivery stays

@@ -130,11 +130,12 @@ public class AdsSyncConfigService {
         var decision = riskService.evaluate(owner, wanted, configs, risk);
         Set<String> blocked = new HashSet<>();
         decision.pauses().forEach(p -> blocked.add(p.campaignName()));
+        // 账户里已有的系列返回配置; 账户里还没有的也返回并标 missing=true, 由 Ad Sync 脚本批量上传新建 (拆分后一个 offer 多个系列)
+        // Campaigns present in the account get their config; configs missing from the account are returned with
+        // missing=true so the Ad Sync script can create them via bulk upload (one offer now has several campaigns)
         for (AdsSyncConfig row : configs) {
             if (blocked.contains(BonusRiskService.key(row.getCampaignName()))) continue;
-            if (!wanted.isEmpty() && !wanted.contains(row.getCampaignName().trim().toLowerCase(Locale.ROOT))) {
-                continue;
-            }
+            boolean inAccount = wanted.isEmpty() || wanted.contains(row.getCampaignName().trim().toLowerCase(Locale.ROOT));
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", row.getId());
             item.put("campaignName", row.getCampaignName());
@@ -142,9 +143,11 @@ public class AdsSyncConfigService {
             item.put("country", row.getCountry());
             item.put("sourceGeneratedAt", row.getSourceGeneratedAt());
             item.put("payload", parseJson(row.getPayload()));
+            if (!inAccount) item.put("missing", true);
             campaigns.add(item);
         }
-        log.info("ADS_SYNC_FETCH owner={} wanted={} returned={}", owner, wanted.isEmpty() ? "all" : wanted.size(), campaigns.size());
+        long missing = campaigns.stream().filter(c -> Boolean.TRUE.equals(c.get("missing"))).count();
+        log.info("ADS_SYNC_FETCH owner={} wanted={} returned={} missing={}", owner, wanted.isEmpty() ? "all" : wanted.size(), campaigns.size(), missing);
         return Map.of("campaigns", campaigns, "riskEnabled", decision.enabled(),
                 "pauses", decision.pauses(), "budgets", decision.budgets());
     }

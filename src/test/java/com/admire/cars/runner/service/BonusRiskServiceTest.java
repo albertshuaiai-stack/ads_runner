@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -31,6 +32,7 @@ class BonusRiskServiceTest {
     private final AdsNormalInfoRepository tasks = mock(AdsNormalInfoRepository.class);
     private final AdsCampaignCostRepository ledger = mock(AdsCampaignCostRepository.class);
     private final PostBackAttributionService fx = mock(PostBackAttributionService.class);
+    private final AdsAdvisorService advisor = mock(AdsAdvisorService.class);
     private final Set<String> names = Set.of("one", "two", "other", "outside");
     private BonusRiskStore store;
     private BonusRiskService service;
@@ -52,7 +54,7 @@ class BonusRiskServiceTest {
         jdbc = new JdbcTemplate(ds);
         config = new BonusRiskConfig(jdbc, new ObjectMapper(), settings);
         store = new BonusRiskStore(jdbc, config);
-        service = new BonusRiskService(config, store, tasks, orders, ledger, fx);
+        service = new BonusRiskService(config, store, tasks, orders, ledger, fx, advisor);
         when(fx.resolveOwnerForWrite(null, 7L)).thenReturn(OWNER);
         var outside = task("Outside", "5994");
         outside.setPlatformName("OtherNetwork");
@@ -96,6 +98,146 @@ class BonusRiskServiceTest {
         }
         return service.evaluate(OWNER, names, List.of(),
                 new Snapshot(apply, "UTC", LocalDate.now(ZoneOffset.UTC), rows));
+    }
+
+    @Test
+    void unifiedLimitsValidateAndRoundTripWithoutInferringAnAmount() {
+        var plan = new BonusCapitalPlan(ZERO, List.of(capital("5994", 300, 30, 5, 100)));
+        policy.setCapitalPlan(plan);
+        assertThrows(IllegalArgumentException.class, policy::validateLimits);
+        policy.setMaxInFlightUsd(valueOf(500));
+        service.saveConfig(null, 7L, service.getConfig(null, 7L));
+        assertEquals(plan, config.forOwner(OWNER).getCapitalPlan());
+        assertNull(config.forOwner("another").getCapitalPlan());
+        var trial = plan.offers().get(0);
+        for (var bad : List.of(new BonusCapitalPlan(ZERO, List.of(trial, trial)),
+                new BonusCapitalPlan(null, List.of(trial)),
+                new BonusCapitalPlan(ZERO, List.of(capital("1", 0, 1, 0, 20))),
+                new BonusCapitalPlan(ZERO, List.of(capital("1", 1, 0, 0, 20))),
+                new BonusCapitalPlan(ZERO, List.of(capital("1", 1, 1, -1, 20))),
+                new BonusCapitalPlan(ZERO, List.of(new BonusCapitalPlan.Offer("1", TEN, ONE, ZERO, null, false))))) {
+            assertThrows(IllegalArgumentException.class, () -> bad.validate(TEN));
+        }
+        assertThrows(IllegalArgumentException.class, () -> service.evaluate(OWNER, names, List.of(), null));
+    }
+
+    private static BonusCapitalPlan.Offer capital(String id, int limit, int days, int recovered, int testCap) {
+        return new BonusCapitalPlan.Offer(id, valueOf(limit), valueOf(days), valueOf(recovered),
+                testCap == 0 ? null : valueOf(testCap), testCap == 0);
+    }
+
+    private void unified(int pool, int other, BonusCapitalPlan.Offer... plans) {
+        policy.setMaxInFlightUsd(valueOf(pool));
+        policy.setCapitalPlan(new BonusCapitalPlan(valueOf(other), List.of(plans)));
+    }
+
+    @Test
+    void missingPlanBlocksLaunchAndMissingLiveBudgetCannotBeMistakenForPaused() {
+        unified(600, 0, capital("5994", 300, 30, 0, 12));
+        assertThrows(IllegalArgumentException.class, () -> store.checkLaunch(task("new", "77")));
+        assertDoesNotThrow(() -> store.checkLaunch(task("new", "5994")));
+        var paused = new Spend("1", "One", "USD", ZERO, ONE);
+        var external = new Spend("x", "Outside", "USD", ZERO, ONE, null, true);
+        assertTrue(run(false, paused, external).pauses().isEmpty());
+        var missing = new Spend("1", "One", "USD", ZERO, ONE, null, true);
+        assertEquals(2, run(false, missing, external).pauses().size());
+    }
+
+    @Test
+    void unifiedTestSpendIsLifetimeAcrossSeriesNotResetByNewDayOrPostback() {
+        unified(1000, 0, capital("5994", 300, 30, 0, 12));
+        var one = new Spend("1", "One", "USD", ONE, valueOf(6), valueOf(6));
+        var two = new Spend("2", "Two", "USD", ONE, valueOf(4), valueOf(4));
+        when(orders.findByAdsOwner(OWNER)).thenReturn(List.of(order("p", "5994", "Pending", "30")));
+        var budget = run(false, one, two).budgets().get(0);
+        assertEquals("test spend", budget.limitingRule());
+        assertEquals(0, valueOf(4).compareTo(budget.capUsd())); // $2 spent today + $2 remaining
+        assertEquals(0, valueOf(2).compareTo(budget.remainingTodayUsd()));
+        assertEquals(0, new BigDecimal("3.20").compareTo(budget.plannedBudgetUsd()));
+        assertEquals(0, new BigDecimal("1.92").compareTo(budget.target()));
+        var tomorrow = new Spend("1", "One", "USD", ZERO, valueOf(12), TEN);
+        assertEquals(2, run(false, tomorrow).pauses().size());
+        assertTrue(store.holds(OWNER, false).isEmpty());
+        assertEquals(2, run(true, tomorrow).pauses().size());
+        assertTrue(store.holds(OWNER, false).get("5994").reason().contains("test"));
+    }
+
+    @Test
+    void unifiedCapitalUsesVerifiedPrincipalAndKeepsStricterPendingAndDailyLimits() {
+        unified(1000, 0, capital("5994", 300, 30, 40, 0));
+        var one = new Spend("1", "One", "USD", ONE, valueOf(100), TEN);
+        var limit = run(false, one).budgets().get(0);
+        assertEquals("offer capital", limit.limitingRule());
+        assertEquals(new BigDecimal("8.00"), limit.capUsd());
+        assertEquals(new BigDecimal("7.00"), limit.remainingTodayUsd());
+        assertEquals(0, new BigDecimal("6.4").compareTo(limit.target()));
+        policy.setOfferPendingUsd(valueOf(190));
+        when(orders.findByAdsOwner(OWNER)).thenReturn(List.of(order("1", "5994", "Pending", "100")));
+        var pending = run(false, one).budgets().get(0);
+        assertEquals("offer pending", pending.limitingRule());
+        assertEquals(new BigDecimal("2.00"), pending.capUsd());
+        assertEquals(2, run(false, new Spend("1", "One", "USD", valueOf(2), valueOf(100), TEN)).pauses().size());
+        unified(1000, 0, capital("5994", 300, 30, 101, 0));
+        assertEquals(3, run(false, one).pauses().size());
+    }
+
+    @Test
+    void sharedPoolAndAdvanceAreStrictAndUseDifferentCollectionCycles() {
+        var a = new Spend("1", "One", "USD", ZERO, valueOf(20), TEN);
+        var b = new Spend("2", "Other", "USD", ZERO, TEN, TEN);
+        var first = capital("5994", 900, 30, 0, 0);
+        var second = capital("77", 900, 60, 0, 0);
+        unified(500, 20, first, second); // 500 - 20 external - 30 held = 450, planned = 900
+        for (var budget : run(false, a, b).budgets()) {
+            assertEquals("overall in-flight", budget.limitingRule());
+            assertEquals(new BigDecimal("4.99"), budget.capUsd());
+        }
+        policy.setAdvanceUsd(valueOf(300)); // 270 remaining, not 450
+        for (var budget : run(false, a, b).budgets()) {
+            assertEquals("platform advance", budget.limitingRule());
+            assertEquals(new BigDecimal("2.99"), budget.capUsd());
+        }
+        unified(50, 20, first, second);
+        assertEquals(3, run(false, a, b).pauses().size());
+        assertTrue(run(false, a, b).budgets().isEmpty());
+    }
+
+    @Test
+    void dailyRoomIncludesPausedSpendAndDoesNotCutAffordableBudgets() {
+        unified(2000, 0, capital("5994", 900, 30, 0, 0), capital("77", 900, 30, 0, 0));
+        policy.setPlatformDailyUsd(TEN);
+        var a = new Spend("1", "One", "USD", ONE, TEN, valueOf(3));
+        var b = new Spend("2", "Other", "USD", ZERO, TEN, valueOf(4));
+        var paused = new Spend("3", "Two", "USD", valueOf(2), TEN);
+        var budgets = run(false, a, b, paused).budgets();
+        assertEquals(valueOf(3), budgets.get(0).target());
+        assertEquals(valueOf(4), budgets.get(1).target());
+        assertTrue(budgets.get(0).capUsd().add(budgets.get(1).capUsd()).compareTo(TEN) < 0);
+        assertEquals("platform daily", budgets.get(1).limitingRule());
+        var otherPaused = new Spend("2", "Other", "USD", valueOf(8), TEN);
+        var constrained = run(false, a, otherPaused).budgets().get(0);
+        assertEquals(new BigDecimal("1.99"), constrained.capUsd());
+        assertEquals(new BigDecimal("0.99"), constrained.remainingTodayUsd());
+    }
+
+    @Test
+    void onlyOptedInOwnersApplyAdvisorStopsAndMissingPlansCannotSpend() {
+        var one = new Spend("1", "One", "USD", ONE, TEN, TEN);
+        var two = new Spend("2", "Two", "USD", ZERO, TEN, valueOf(4));
+        var other = new Spend("3", "Other", "USD", ZERO, TEN, ONE);
+        policy.setMaxInFlightUsd(ONE); // v3 preview only
+        assertTrue(run(false, one, two, other).pauses().isEmpty());
+        verifyNoInteractions(advisor);
+        unified(1000, 0, capital("5994", 900, 30, 0, 0));
+        when(advisor.campaignStops(OWNER)).thenReturn(Map.of("one", "Advisor STOP: no conversion"));
+        var result = run(true, one, two, other);
+        assertEquals(2, result.pauses().size());
+        assertTrue(result.pauses().stream().anyMatch(p -> p.campaignName().equals("one") && p.reason().contains("STOP")));
+        assertFalse(result.holds().containsKey("5994"));
+        assertTrue(result.holds().get("77").reason().contains("Missing offer plan"));
+        assertEquals(1, result.budgets().size());
+        assertEquals(valueOf(4), result.budgets().get(0).target());
+        assertEquals(0, valueOf(20).compareTo(result.budgets().get(0).lifetimeCostUsd()));
     }
 
     @Test
@@ -247,6 +389,25 @@ class BonusRiskServiceTest {
         assertTrue(hold.reason().contains("2/5"));
         assertThrows(IllegalArgumentException.class, () -> policy.setLockPercent(ZERO));
         assertThrows(IllegalArgumentException.class, () -> policy.setLockPercent(new BigDecimal("100.01")));
+    }
+
+    @Test
+    void scalePreviewLimitIsOptionalOwnerScopedAndDoesNotChangeExecutionLimits() {
+        var initial = service.getConfig(null, 7L);
+        assertNull(initial.rules().maxInFlightUsd());
+        var edit = initial.rules().toPolicy();
+        var previousAdvance = edit.getAdvanceUsd();
+        edit.setMaxInFlightUsd(new BigDecimal("123.45"));
+        service.saveConfig(null, 7L, new BonusRiskConfig.Config(OWNER, 0L, BonusRiskConfig.Rules.from(edit)));
+        assertEquals(new BigDecimal("123.45"), config.forOwner(OWNER).getMaxInFlightUsd());
+        assertEquals(previousAdvance, config.forOwner(OWNER).getAdvanceUsd());
+        assertNull(config.read("another").rules().maxInFlightUsd());
+        for (String bad : List.of("0", "-1", "0.0000001", "1000000000000")) {
+            edit.setMaxInFlightUsd(new BigDecimal(bad));
+            assertThrows(IllegalArgumentException.class, () -> service.saveConfig(null, 7L,
+                    new BonusRiskConfig.Config(OWNER, 1L, BonusRiskConfig.Rules.from(edit))));
+        }
+        assertEquals(1L, service.getConfig(null, 7L).revision());
     }
 
     @Test

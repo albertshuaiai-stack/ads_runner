@@ -37,6 +37,8 @@ public final class AdsReviewRules {
     // 有转化的新广告满 7 天才按 ROAS 判停; 满 7 天且近 7 天零转化直接停
     // Campaigns with orders are not stopped on ROAS before day 7; from day 7, no order in the last 7 days = STOP
     static final int MIN_JUDGE_DAYS = 7;
+    // 按 ROAS 判停的最低已判点击 (延迟窗口外) / minimum judged clicks before a ROAS stop
+    static final long MIN_ROAS_CLICKS = 100;
     // 订单回传延迟: 最近 N 天的花费订单还没回来, 不参与判停 / postback lag: spend of the last N days is not judged yet
     static final int DEFAULT_REPORT_LAG_DAYS = 3;
     static final int MAX_REPORT_LAG_DAYS = 7;
@@ -237,6 +239,12 @@ public final class AdsReviewRules {
                 decision = WATCH;
                 reasons.add("ROAS " + times(roas) + " is low, but there is no judged spend yet" + judgedNote
                         + ": orders for the recent spend are still coming in.");
+            } else if (judgedRoas < STOP_ROAS && maturedClicks < MIN_ROAS_CLICKS) {
+                // 2026-12-24 系列级判停: 按 ROAS 判停前必须满 7 天且延迟窗口外点击 >= 100
+                // per-campaign stop rule: a ROAS stop needs 7+ days and 100+ clicks outside the lag window
+                decision = WATCH;
+                reasons.add("ROAS " + times(judgedRoas) + " on judged spend is low, but only " + maturedClicks
+                        + " clicks outside the last " + lag + " days. Judge ROAS from " + MIN_ROAS_CLICKS + " clicks.");
             } else if (judgedRoas < STOP_ROAS) {
                 decision = STOP;
                 reasons.add("ROAS " + times(roas) + " is below " + times(STOP_ROAS) + " after enough spend (ROAS "
@@ -256,9 +264,10 @@ public final class AdsReviewRules {
             }
         }
 
-        // 近 7 天明显变差时降级 / downgrade when the last 7 days turn bad
+        // 近 7 天明显变差时降级; 按 ROAS 下结论同样要等 100 次点击 (延迟窗口外), 不够就保持 WATCH
+        // downgrade when the last 7 days turn bad; a ROAS call also waits for 100 judged clicks, else stay WATCH
         if ((CONTINUE.equals(decision) || SCALE.equals(decision) || WATCH.equals(decision))
-                && !young && stopSpend != null && m.cost7dUsd() != null && m.cost7dUsd() >= stopSpend
+                && !young && maturedClicks >= MIN_ROAS_CLICKS && stopSpend != null && m.cost7dUsd() != null && m.cost7dUsd() >= stopSpend
                 && (roas7d == null || roas7d < STOP_ROAS)) {
             decision = OPTIMIZE;
             reasons.add("Last 7 days: spent " + money(m.cost7dUsd()) + " with ROAS " + times(roas7d)

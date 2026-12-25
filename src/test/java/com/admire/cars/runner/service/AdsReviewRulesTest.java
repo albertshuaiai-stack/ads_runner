@@ -326,10 +326,24 @@ class AdsReviewRulesTest {
     @Test
     void convertingButHopelessCampaignStillStops() {
         // TeePublic: 4 pending orders worth 2.72 => effective 1.9 on 12.65 spend, ROAS 0.15
-        AdsReviewRules.Decision decision = AdsReviewRules.decide(
+        // 2026-12-24: a ROAS stop needs 100+ clicks outside the lag window, so 90 clicks waits
+        AdsReviewRules.Decision young = AdsReviewRules.decide(
                 metrics(12.65, 90, 0, 4, 0, 0, 2.72, null, false, "MANUAL_CPC", 9, 4));
+        assertEquals(AdsReviewRules.WATCH, young.decision());
 
+        AdsReviewRules.Decision decision = AdsReviewRules.decide(
+                metrics(12.65, 120, 0, 4, 0, 0, 2.72, null, false, "MANUAL_CPC", 9, 4));
         assertEquals(AdsReviewRules.STOP, decision.decision());
+    }
+
+    @Test
+    void roasStopWaitsForClicksOutsideTheLagWindow() {
+        // 150 clicks but 60 of them inside the 3-day lag window: only 90 judged clicks, wait
+        AdsReviewRules.Decision waiting = AdsReviewRules.decide(
+                metrics(12.65, 150, 0, 4, 0, 0, 2.72, null, false, "MANUAL_CPC", 9, 4,
+                        5.06, 0, 0, Map.of("SEARCH", 150L), null));
+        assertEquals(AdsReviewRules.WATCH, waiting.decision());
+        assertTrue(waiting.reasons().stream().anyMatch(r -> r.contains("100 clicks")));
     }
 
     @Test

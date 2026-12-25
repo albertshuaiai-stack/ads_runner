@@ -148,6 +148,10 @@ public class BonusRiskStore {
         var policy = settings.forOwner(task.getAdsOwner());
         if (!policy.isEnabled()) return;
         String offer = PostBackAttributionService.offerIdOf(task.getAffiliteUrl());
+        if (policy.getCapitalPlan() != null && policy.getCapitalPlan().offers().stream()
+                .noneMatch(row -> row.offerId().equals(offer))) {
+            throw new IllegalArgumentException("Add a capital plan before launching this BonusArrive offer");
+        }
         Map<String, Hold> active = holds(task.getAdsOwner(), false, policy);
         if (active.containsKey(PLATFORM) || active.containsKey(offer)
                 || (offer == null && !active.isEmpty())) {

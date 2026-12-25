@@ -41,6 +41,9 @@ public class BonusRiskSettings {
         private BigDecimal offerDailyUsd;
         private BigDecimal platformDailyUsd;
         private BigDecimal advanceUsd;
+        // Owner-wide planning limit. The MCC snapshot alone cannot infer other networks' cash exposure.
+        private BigDecimal maxInFlightUsd;
+        private BonusCapitalPlan capitalPlan;
         private BigDecimal openingCostUsd = BigDecimal.ZERO;
         private BigDecimal settledUsd = BigDecimal.ZERO;
 
@@ -63,8 +66,9 @@ public class BonusRiskSettings {
         }
 
         void validateLimits() {
+            if (capitalPlan != null) capitalPlan.validate(maxInFlightUsd);
             for (BigDecimal limit : new BigDecimal[]{offerPendingUsd, platformPendingUsd, offerDailyUsd,
-                    platformDailyUsd, advanceUsd}) {
+                    platformDailyUsd, advanceUsd, maxInFlightUsd}) {
                 if (limit != null && limit.signum() <= 0) {
                     throw new IllegalArgumentException("Configured risk limits must be positive");
                 }

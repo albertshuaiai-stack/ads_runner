@@ -68,6 +68,21 @@ class AdsAdvisorServiceTest {
     }
 
     @Test
+    void scriptUsesSameOwnerScopedZeroOrderStopWithoutScalingHealthySiblings() {
+        when(attributionService.toUsd("USD", BigDecimal.ONE)).thenReturn(BigDecimal.ONE);
+        when(normalInfoRepository.findByAdsOwnerOrderByIdDesc(OWNER)).thenReturn(List.of(
+                task(1, "Trial A", "RUNNING", 101L, "16", "USD"),
+                task(2, "Trial B", "RUNNING", 10L, "1", "USD")));
+        var service = new AdsAdvisorService(planRepository, dailyStatRepository, snapshotRepository,
+                searchTermRepository, normalInfoRepository, postBackRepository, attributionService, new AdsPlanEvaluator(),
+                campaignCostRepository);
+        var stops = service.campaignStops(OWNER);
+        assertEquals(1, stops.size());
+        assertTrue(stops.get("trial a").contains("No conversion"));
+        assertTrue(service.campaignStops("another").isEmpty());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void reviewHandlesTasksWithAndWithoutPlansOrdersAndDailyData() {
         LocalDate today = LocalDate.now();

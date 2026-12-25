@@ -30,14 +30,16 @@ public class BonusRiskConfig {
     public record Rules(Boolean enabled, BigDecimal windowHours, BigDecimal lockPercent, BigDecimal lockAfter, String zone,
                         Set<String> blockedOffers, BigDecimal offerPendingUsd, BigDecimal platformPendingUsd,
                         BigDecimal offerDailyUsd, BigDecimal platformDailyUsd, BigDecimal advanceUsd,
-                        BigDecimal openingCostUsd, BigDecimal settledUsd) {
+                        BigDecimal openingCostUsd, BigDecimal settledUsd, BigDecimal maxInFlightUsd,
+                        BonusCapitalPlan capitalPlan) {
         static Rules from(Policy p) {
             var hours = BigDecimal.valueOf(p.getWindow().toMillis())
                     .divide(BigDecimal.valueOf(3_600_000), 9, RoundingMode.HALF_UP).stripTrailingZeros();
             return new Rules(p.isEnabled(), hours, p.getLockPercent(),
                     p.getLockAfter() == null ? null : BigDecimal.valueOf(p.getLockAfter()),
                     p.getZone().getId(), p.getBlockedOffers(), p.getOfferPendingUsd(), p.getPlatformPendingUsd(),
-                    p.getOfferDailyUsd(), p.getPlatformDailyUsd(), p.getAdvanceUsd(), p.getOpeningCostUsd(), p.getSettledUsd());
+                    p.getOfferDailyUsd(), p.getPlatformDailyUsd(), p.getAdvanceUsd(), p.getOpeningCostUsd(),
+                    p.getSettledUsd(), p.getMaxInFlightUsd(), p.getCapitalPlan());
         }
 
         Policy toPolicy() {
@@ -64,11 +66,13 @@ public class BonusRiskConfig {
             p.setOfferDailyUsd(offerDailyUsd);
             p.setPlatformDailyUsd(platformDailyUsd);
             p.setAdvanceUsd(advanceUsd);
+            p.setMaxInFlightUsd(maxInFlightUsd);
+            p.setCapitalPlan(capitalPlan);
             p.setOpeningCostUsd(openingCostUsd);
             p.setSettledUsd(settledUsd);
             p.validateLimits();
             for (var amount : new BigDecimal[]{offerPendingUsd, platformPendingUsd, offerDailyUsd,
-                    platformDailyUsd, advanceUsd, openingCostUsd, settledUsd}) {
+                    platformDailyUsd, advanceUsd, openingCostUsd, settledUsd, maxInFlightUsd}) {
                 if (amount != null && (amount.scale() > 6 || amount.compareTo(new BigDecimal("1000000000000")) >= 0)) {
                     throw new IllegalArgumentException("USD amounts require at most 12 integer and 6 fractional digits");
                 }
@@ -109,6 +113,9 @@ public class BonusRiskConfig {
         String conflict = "Configuration changed. Reload before saving again.";
         try {
             String json = mapper.writeValueAsString(config.rules());
+            if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65535) {
+                throw new IllegalArgumentException("BonusArrive policy exceeds 65535 bytes");
+            }
             if (revision == 0) {
                 db.update("INSERT INTO ADS_BONUS_POLICY (ADS_OWNER, REVISION, POLICY_JSON, UPDATED_BY, UPDATED_MS) VALUES (?,1,?,?,?)",
                         owner, json, userId, System.currentTimeMillis());

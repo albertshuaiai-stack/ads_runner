@@ -179,6 +179,34 @@ public class AdsAdvisorService {
     public Map<String, Object> review(String adsOwnerParam, Long currentUserId) {
         String owner = attributionService.resolveOwnerForRead(adsOwnerParam, currentUserId);
         LocalDate today = LocalDate.now();
+        var rows = reviewRows(owner, today);
+        Map<String, Long> summary = new LinkedHashMap<>();
+        AdsReviewRules.PRIORITY.forEach(decision -> summary.put(decision, 0L));
+        rows.forEach(row -> summary.merge((String) row.get("decision"), 1L, Long::sum));
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("generatedAt", LocalDateTime.now().withNano(0).toString());
+        result.put("today", today.toString());
+        result.put("adsOwner", owner);
+        result.put("summary", summary);
+        result.put("tasks", rows);
+        result.put("markdown", reviewMarkdown(today, owner, summary, rows));
+        return result;
+    }
+
+    // The script has already resolved its owner. Never run an all-owner review from a risk check.
+    Map<String, String> campaignStops(String owner) {
+        if (!StringUtils.hasText(owner)) throw new IllegalArgumentException("Missing risk owner");
+        Map<String, String> stops = new HashMap<>();
+        for (var row : reviewRows(owner, LocalDate.now())) {
+            if (AdsReviewRules.STOP.equals(row.get("decision"))) {
+                stops.put(BonusRiskService.key((String) row.get("campaignName")), "Advisor STOP: " + row.get("reasons"));
+            }
+        }
+        return stops;
+    }
+
+    private List<Map<String, Object>> reviewRows(String owner, LocalDate today) {
         LocalDate from7d = today.minusDays(REVIEW_DAYS - 1L);
 
         List<AdsNormalInfo> tasks = owner == null
@@ -246,20 +274,9 @@ public class AdsAdvisorService {
         rows.sort(Comparator.comparingInt((Map<String, Object> row) -> AdsReviewRules.priority((String) row.get("decision")))
                 .thenComparing(row -> String.valueOf(row.get("campaignName"))));
 
-        Map<String, Long> summary = new LinkedHashMap<>();
-        AdsReviewRules.PRIORITY.forEach(decision -> summary.put(decision, 0L));
-        rows.forEach(row -> summary.merge((String) row.get("decision"), 1L, Long::sum));
-
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("generatedAt", LocalDateTime.now().withNano(0).toString());
-        result.put("today", today.toString());
-        result.put("adsOwner", owner);
-        result.put("summary", summary);
-        result.put("tasks", rows);
-        result.put("markdown", reviewMarkdown(today, owner, summary, rows));
-        log.info("ADS_REVIEW_BUILT owner={} tasks={} rows={} mergedCampaigns={} summary={}",
-                owner, tasks.size(), rows.size(), mergedCampaigns, summary);
-        return result;
+        log.info("ADS_REVIEW_BUILT owner={} tasks={} rows={} mergedCampaigns={}",
+                owner, tasks.size(), rows.size(), mergedCampaigns);
+        return rows;
     }
 
     // 同名任务汇总: 累计花费按各自币种折 USD 后相加, 点击求和, 任一 RUNNING 即视为在投

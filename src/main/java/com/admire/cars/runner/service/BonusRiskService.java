@@ -31,7 +31,10 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 public class BonusRiskService {
     public record Spend(String id, String name, String currency, BigDecimal today, BigDecimal lifetime,
-                        BigDecimal budget) {
+                        BigDecimal budget, boolean budgetMissing) {
+        public Spend(String id, String name, String currency, BigDecimal today, BigDecimal lifetime, BigDecimal budget) {
+            this(id, name, currency, today, lifetime, budget, false);
+        }
         public Spend(String id, String name, String currency, BigDecimal today, BigDecimal lifetime) {
             this(id, name, currency, today, lifetime, null);
         }
@@ -40,7 +43,9 @@ public class BonusRiskService {
     public record Pause(String campaignName, String offerId, String state, String reason) {}
     public record Budget(String campaignName, String id, String offerId, String currency, BigDecimal target,
                          BigDecimal capUsd, BigDecimal roas, BigDecimal remainingPendingUsd,
-                         BigDecimal pendingPaceUsd, Integer paceDays, boolean platformLimited) {}
+                         BigDecimal pendingPaceUsd, Integer paceDays, boolean platformLimited,
+                         String limitingRule, BigDecimal spentTodayUsd, BigDecimal remainingTodayUsd,
+                         BigDecimal plannedBudgetUsd, BigDecimal lifetimeCostUsd) {}
     record Evaluation(boolean enabled, List<Pause> pauses, Map<String, Hold> holds, List<Budget> budgets) {}
 
     private final BonusRiskConfig settings;
@@ -49,6 +54,7 @@ public class BonusRiskService {
     private final AdsNormalPostBackRepository orders;
     private final AdsCampaignCostRepository ledger;
     private final PostBackAttributionService attribution;
+    private final AdsAdvisorService advisor;
 
     public BonusRiskConfig.Config getConfig(String adsOwner, Long userId) {
         return settings.read(attribution.resolveOwnerForWrite(adsOwner, userId));
@@ -67,6 +73,9 @@ public class BonusRiskService {
         Policy policy = settings.forOwner(owner);
         if (!policy.isEnabled()) return new Evaluation(false, List.of(), Map.of(), List.of());
         policy.validateLimits();
+        if (policy.getCapitalPlan() != null && snapshot == null) {
+            throw new IllegalArgumentException("Unified limits require a complete MCC spend snapshot");
+        }
         boolean apply = snapshot != null && snapshot.apply();
         if (apply) store.serialize(owner);
         Map<String, Hold> active = store.holds(owner, apply, policy);
@@ -120,6 +129,7 @@ public class BonusRiskService {
         }
         pending.forEach((offer, window) -> check(breaches, offer, window.outstanding(), policy.getOfferPendingUsd(), "pending"));
         check(breaches, PLATFORM, platform.outstanding(), policy.getPlatformPendingUsd(), "pending");
+        Map<String, String> stops = policy.getCapitalPlan() == null ? Map.of() : advisor.campaignStops(owner);
         List<Budget> budgets = new ArrayList<>();
         if (snapshot != null) {
             Set<String> reported = new HashSet<>();
@@ -132,7 +142,7 @@ public class BonusRiskService {
             }
             if (!reported.containsAll(wanted)) throw new IllegalArgumentException("Incomplete spend snapshot");
             budgets = checkSpend(owner, policy, snapshot, campaigns, byTask, pending, commissions, breaches,
-                    platform.pace(policy.getPlatformPendingUsd()), active);
+                    platform.pace(policy.getPlatformPendingUsd()), active, stops);
         }
         long now = System.currentTimeMillis();
         for (var entry : breaches.entrySet()) {
@@ -170,6 +180,9 @@ public class BonusRiskService {
             Hold hold = active.getOrDefault(offer, active.get(PLATFORM));
             if (hold != null) {
                 pauses.add(new Pause(name, offer, hold.state(), hold.scope() + ": " + hold.reason()));
+            } else if (stops.containsKey(name)) {
+                // A campaign STOP is not an offer-wide hold; its siblings retain their own budgets.
+                pauses.add(new Pause(name, offer, "PAUSED", stops.get(name)));
             }
         });
         budgets.removeIf(b -> active.containsKey(PLATFORM) || active.containsKey(b.offerId()));
@@ -179,7 +192,7 @@ public class BonusRiskService {
     private List<Budget> checkSpend(String owner, Policy policy, Snapshot snapshot, Map<String, String> campaigns,
                             Map<Long, String> byTask, Map<String, BonusPendingWindow> pending,
                             Map<String, BigDecimal> commissions, Map<String, String> breaches,
-                            BonusPendingWindow.Pace platformPace, Map<String, Hold> active) {
+                            BonusPendingWindow.Pace platformPace, Map<String, Hold> active, Map<String, String> stops) {
         if (snapshot.spend() == null || !policy.getZone().getId().equals(snapshot.zone())
                 || !LocalDate.now(policy.getZone()).equals(snapshot.day())) {
             throw new IllegalArgumentException("Missing spend or inconsistent risk day/time zone");
@@ -204,7 +217,10 @@ public class BonusRiskService {
                 throw new IllegalArgumentException("Duplicate campaign ID");
             }
             offerCosts.merge(offer, cost, BigDecimal::add);
-            if (row.budget() != null) {
+            if (policy.getCapitalPlan() != null && row.budgetMissing()) {
+                breaches.putIfAbsent(offer, "Active campaign budget unavailable");
+            }
+            if (row.budget() != null && !stops.containsKey(key(row.name()))) {
                 if (row.budget().signum() <= 0) throw new IllegalArgumentException("Invalid campaign budget");
                 offerBudgets.merge(offer, usd(row.budget(), row.currency(), rates), BigDecimal::add);
             }
@@ -249,16 +265,26 @@ public class BonusRiskService {
                 caps.put(offer, caps.get(offer).share(platformPace, entry.getValue(), projected));
             }
         }
-        daily.forEach((offer, spent) -> check(breaches, offer, spent, caps.get(offer).cap(), "daily spend"));
+        if (policy.getCapitalPlan() != null) {
+            policy.getCapitalPlan().constrain(policy, caps, offerCosts, daily, offerBudgets, advance, active, breaches);
+        }
+        daily.forEach((offer, spent) -> {
+            var limit = caps.get(offer);
+            check(breaches, offer, spent, limit.cap(), "daily spend (" + limit.reason() + ")");
+        });
         List<Budget> result = new ArrayList<>();
         for (Spend row : snapshot.spend()) {
             String offer = campaigns.get(key(row.name()));
-            if (offer == null || row.budget() == null) continue;
+            if (offer == null || row.budget() == null || stops.containsKey(key(row.name()))) continue;
             var limit = caps.get(offer);
             var pace = limit.pace();
+            var budget = offerBudgets.get(offer);
+            var spent = daily.get(offer);
             result.add(new Budget(row.name(), row.id(), offer, row.currency(),
-                    limit.target(row.budget(), offerBudgets.get(offer)), limit.cap(), limit.roas(), limit.remainingPending(),
-                    pace == null ? null : pace.dailyUsd(), pace == null ? null : pace.days(), limit.platformLimited()));
+                    limit.target(row.budget(), budget), limit.cap(), limit.roas(), limit.remainingPending(),
+                    pace == null ? null : pace.dailyUsd(), pace == null ? null : pace.days(), limit.platformLimited(),
+                    limit.reason(), spent, limit.cap().subtract(spent).max(ZERO), limit.target(budget, budget),
+                    offerCosts.get(offer)));
         }
         return result;
     }
